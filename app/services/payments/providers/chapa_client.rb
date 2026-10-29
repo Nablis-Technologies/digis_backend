@@ -222,6 +222,7 @@ module Payments
         status = hosted_checkout ? "pending" : provider_status
         failure_code = failure_code_for(status, data, response.body)
         log_provider_failure(response, status, failure_code)
+        provider_fee_minor = response_amount_minor(data[:service_fee])
         Result.new(
           status:,
           provider_reference: data[:chapa_reference].presence || data[:reference].presence ||
@@ -230,8 +231,8 @@ module Payments
           amount_minor: response_amount_minor(data[:amount]),
           currency: data[:currency],
           failure_code:,
-          provider_fee_minor: minor_amount(data[:service_fee].presence || data[:charge]),
-          provider_fee_currency: data[:currency],
+          provider_fee_minor:,
+          provider_fee_currency: provider_fee_minor.nil? ? nil : data[:currency],
           raw_status: hosted_checkout ? "initialized" : status,
           checkout_url: checkout_url ? data[:checkout_url] : nil,
           auth_type: data[:auth_type],
@@ -329,12 +330,6 @@ module Payments
         normalized = phone.sub(/\A00/, "")
         normalized = normalized.sub(/\A0/, "251") unless normalized.start_with?("251")
         "+#{normalized}"
-      end
-
-      def minor_amount(amount)
-        return if amount.blank?
-
-        (BigDecimal(amount.to_s) * 100).round(0).to_i
       end
 
       def secure_equal?(left, right)
