@@ -299,11 +299,11 @@ module Payments
         assert_equal "REQ-500", result.request_id
       end
 
-      test "verifies a V2 payment and normalizes the provider fee" do
+      test "verifies a V2 payment and preserves the provider fee in minor units" do
         transport = FakeTransport.new(
           Response.new(status: 200, body: {
             status: "success",
-            data: { status: "success", chapa_reference: "CHV2-verified", service_fee: "1.25", currency: "ETB" }
+            data: { status: "success", chapa_reference: "CHV2-verified", service_fee: 125, currency: "ETB" }
           })
         )
 
@@ -313,6 +313,36 @@ module Payments
         assert_equal "CHV2-verified", result.provider_reference
         assert_equal 125, result.provider_fee_minor
         assert_equal "/v2/payments/CHV2-verified/verify", transport.requests.sole.fetch(:path)
+      end
+
+      test "does not invent a provider fee from a decimal V2 fee value" do
+        transport = FakeTransport.new(
+          Response.new(status: 200, body: {
+            status: "success",
+            data: { status: "SUCCESS", chapa_reference: "CHV2-decimal-fee", service_fee: "1.25", currency: "ETB" }
+          })
+        )
+
+        result = build_client(transport:).verify(provider_reference: "CHV2-decimal-fee")
+
+        assert_predicate result, :success?
+        assert_nil result.provider_fee_minor
+        assert_nil result.provider_fee_currency
+      end
+
+      test "ignores the undocumented legacy charge field in a V2 response" do
+        transport = FakeTransport.new(
+          Response.new(status: 200, body: {
+            status: "success",
+            data: { status: "SUCCESS", chapa_reference: "CHV2-charge-only", charge: 125, currency: "ETB" }
+          })
+        )
+
+        result = build_client(transport:).verify(provider_reference: "CHV2-charge-only")
+
+        assert_predicate result, :success?
+        assert_nil result.provider_fee_minor
+        assert_nil result.provider_fee_currency
       end
 
       test "verifies V2 webhook signatures against exact raw bytes and normalized Rack headers" do
