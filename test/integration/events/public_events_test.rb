@@ -47,6 +47,22 @@ class EventsPublicEventsTest < ActionDispatch::IntegrationTest
     refute event.dig("event_setting", "config").key?("internal_flag")
   end
 
+  test "public event detail exposes the same lifecycle and ticket availability as its card" do
+    get "/public/events", as: :json
+    assert_response :success
+    card = response.parsed_body.fetch("data").find { |event| event.fetch("id") == @event.id }
+    assert card, "expected the published fixture event in discovery"
+
+    get "/public/events/#{@event.slug}", as: :json
+
+    assert_response :success
+    detail = response.parsed_body.fetch("data")
+    assert_includes detail.keys, "event_lifecycle"
+    assert_includes detail.keys, "ticket_availability"
+    assert_equal card.fetch("event_lifecycle"), detail.fetch("event_lifecycle")
+    assert_equal card.fetch("ticket_availability"), detail.fetch("ticket_availability")
+  end
+
   test "public event detail exposes a safe lineup with whole-event and date-specific participants" do
     event_date = @event.event_dates.first
     date_participant = @event.event_participants.create!(

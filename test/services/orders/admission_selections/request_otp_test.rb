@@ -64,6 +64,54 @@ module Orders
         assert_equal 0, product.inventories.sum(:held_count)
       end
 
+      test "preflights multiple gift lines for one product without checkout side effects" do
+        product = create_ticket_product(name: "Same-product gift OTP", amount_minor: 1_500)
+        items = [
+          { event_product_id: product.id, line_id: "c865cacc-b477-4f4b-851c-c1e64716a740",
+            quantity: 1, gift: { recipient_phone: "+251911000091" } },
+          { event_product_id: product.id, line_id: "e9c02143-2de4-41b2-8f5a-c7f1eceb9df8",
+            quantity: 1, gift: { recipient_phone: "+251911000092" } }
+        ]
+
+        result = RequestOtp.call(
+          event: @event,
+          items:,
+          charge_currency: "ETB",
+          phone: "+251911000090",
+          idempotency_key: "admission-otp-multiple-gifts"
+        )
+
+        assert_predicate result, :success?, result.error&.message
+        assert_equal "pending", result.value.challenge.status
+        assert_equal 1, @delivered_codes.length
+        assert_empty Ticketing::Registration.where(ticket_type: product.ticket_type)
+        assert_empty Orders::Order.where(event: @event)
+        assert_equal 0, product.inventories.sum(:held_count)
+      end
+
+      test "rejects a same-product gift OTP preflight that exceeds the per-order maximum" do
+        product = create_ticket_product(name: "Gift OTP order limit", amount_minor: 1_500)
+        product.update!(max_per_order: 1)
+
+        result = RequestOtp.call(
+          event: @event,
+          items: [
+            { event_product_id: product.id, line_id: "c865cacc-b477-4f4b-851c-c1e64716a740",
+              quantity: 1, gift: { recipient_phone: "+251911000091" } },
+            { event_product_id: product.id, line_id: "e9c02143-2de4-41b2-8f5a-c7f1eceb9df8",
+              quantity: 1, gift: { recipient_phone: "+251911000092" } }
+          ],
+          charge_currency: "ETB",
+          phone: "+251911000090",
+          idempotency_key: "admission-otp-gift-order-limit"
+        )
+
+        assert_predicate result, :failure?
+        assert_equal "quantity_outside_product_limit", result.error.code
+        assert_empty @delivered_codes
+        assert_empty Ticketing::Registration.where(ticket_type: product.ticket_type)
+      end
+
       test "rejects an existing account before requesting a guest OTP" do
         product = create_ticket_product(name: "Existing account free offer", amount_minor: 0)
 
