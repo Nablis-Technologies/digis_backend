@@ -68,12 +68,15 @@ module Public
         .find_by(slug: params[:slug])
       return render_error(I18n.t("errors.not_found", model: "event"), status: :not_found) unless event
 
-      date_preview = Events::Public::DatesQuery.preview_for(events: [ event ], at: Time.current)
+      at = Time.current
+      date_preview = Events::Public::DatesQuery.preview_for(events: [ event ], at:)
+      event_statuses = Catalog::Public::EventAvailabilitySummary.call(events: [ event ], at:)
       render_success(
         I18n.t("event.success.show"),
         data: event,
         serializer_options: {
           serializer: Events::Public::EventDetailSerializer,
+          event_statuses:,
           event_date_previews: date_preview.dates_by_event_id,
           recurring_event_ids: date_preview.recurring_event_ids.to_a,
           include: event_serializer_includes + [ :event_participants ]
