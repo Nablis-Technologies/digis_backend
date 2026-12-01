@@ -20,6 +20,7 @@ module Catalog
 
           validate_inventory_configuration!
           validate_price_exists!
+          validate_ticket_accesses!
           validate_zone_mappings!
           validate_allocations!
 
@@ -63,6 +64,13 @@ module Catalog
         return if @product.prices.active_at(readiness_at).exists?
 
           raise Core::Error, I18n.t("catalog.event_product.errors.usable_price_required")
+      end
+
+      def validate_ticket_accesses!
+        return unless @product.ticket?
+        return if @product.product_accesses.exists?
+
+        raise Core::Error, I18n.t("catalog.event_product.errors.ticket_access_required")
       end
 
       # When zones are enabled for an event date + access type, every
