@@ -96,6 +96,28 @@ module Payments
         assert_equal "/v2/payments/CHAPA-REF-1/verify", transport.requests.sole.fetch(:path)
       end
 
+      test "verify accepts the merchant reference when the Chapa reference is not yet known" do
+        transport = FakeTransport.new(
+          Response.new(status: 200, body: {
+            status: "success",
+            data: {
+              status: "SUCCESS",
+              chapa_reference: "CHAPA-REF-2",
+              merchant_reference: "DIGIS-REF-2",
+              amount: 10_500,
+              currency: "ETB"
+            }
+          })
+        )
+
+        result = build_client(transport:).verify(merchant_reference: "DIGIS-REF-2")
+
+        assert_predicate result, :success?
+        assert_equal "CHAPA-REF-2", result.provider_reference
+        assert_equal "DIGIS-REF-2", result.merchant_reference
+        assert_equal "/v2/payments/DIGIS-REF-2/verify", transport.requests.sole.fetch(:path)
+      end
+
       test "omits absent customer fields from the V2 hosted payload" do
         transport = FakeTransport.new(Response.new(status: 200, body: { status: "success", data: {} }))
 
