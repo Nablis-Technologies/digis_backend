@@ -49,7 +49,7 @@ module Orders
                    @provider.requests_for("provider-ref")
     end
 
-    test "leaves a pending Chapa payment alone when its provider reference is absent" do
+    test "verifies a pending Chapa payment by merchant reference when provider reference is absent" do
       @payment.update!(provider_reference: nil)
       process = ::Core::BaseService::Result.success(@payment)
       Orders::ProcessPaymentEvent.expects(:call).with(event_id: kind_of(String)).returns(process)
@@ -58,7 +58,9 @@ module Orders
 
       assert_predicate result, :success?, result.error&.message
       assert_equal "pending", result.value.fetch(:state)
-      assert_empty @provider.requests_for("merchant-ref")
+      assert_equal [
+        { merchant_reference: "merchant-ref", idempotency_key: "merchant-ref" }
+      ], @provider.requests_for("merchant-ref")
     end
 
     test "returns a typed failure when the provider cannot be verified" do

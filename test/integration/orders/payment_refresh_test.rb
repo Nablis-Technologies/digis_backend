@@ -58,6 +58,31 @@ module Orders
                    @provider.requests_for("provider-ref")
     end
 
+    test "verifies hosted checkout by merchant reference when provider reference is absent" do
+      @provider = ::Payments::Providers::FakePaymentProvider.new(
+        outcomes: { verify: [ ::Payments::Providers::Result.success(provider_reference: "hosted-provider-ref") ] }
+      )
+      ::Payments::Providers::Registry.register("chapa", @provider)
+      @payment.update!(status: "failed")
+      payment = Orders::Payment.create!(payment_attributes.merge(
+        attempt_number: 2,
+        idempotency_key: "merchant-ref-attempt-#{SecureRandom.hex(4)}",
+        provider_reference: nil,
+        provider_merchant_reference: "merchant-ref"
+      ))
+
+      post "/payments/#{payment.id}/refresh",
+        headers: user_headers.merge("Idempotency-Key" => "refresh-merchant-reference-api"), as: :json
+
+      assert_response :success, response.body
+      assert_equal "pending", response.parsed_body.dig("data", "state")
+      assert_equal "fulfilled", @order.reload.status
+      assert payment.reload.accepted_at
+      assert_equal [
+        { merchant_reference: "merchant-ref", idempotency_key: "merchant-ref" }
+      ], @provider.requests_for("merchant-ref")
+    end
+
     test "does not reveal a payment belonging to another buyer" do
       post "/payments/#{@payment.id}/refresh",
         headers: admin_headers.merge("Idempotency-Key" => "refresh-other-buyer"), as: :json
