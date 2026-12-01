@@ -13745,7 +13745,7 @@
                     }
                   ]
                 },
-                "description": "Receives Chapa's unauthenticated redirect callback. Query parameters are used for lookup only; the server verifies the transaction with Chapa before recording a durable payment event.",
+                "description": "Receives Chapa's unauthenticated reference-bearing redirect callback. Query parameters are lookup hints only; the server verifies with Chapa before recording a durable payment event. A browser return without references is acknowledged as pending and must be followed by the buyer-safe payment refresh flow.",
                 "auth": {
                   "type": "noauth"
                 }
@@ -13759,6 +13759,44 @@
                     "exec": [
                       "pm.test(\"Callback returns a normalized acknowledgment or expected verification error\", function () {",
                       "  pm.expect(pm.response.code).to.be.oneOf([202, 404, 422, 503]);",
+                      "});"
+                    ]
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Chapa Browser Return Without References",
+              "request": {
+                "method": "GET",
+                "header": [],
+                "url": {
+                  "raw": "{{baseUrl}}/payments/chapa/callback",
+                  "host": [
+                    "{{baseUrl}}"
+                  ],
+                  "path": [
+                    "payments",
+                    "chapa",
+                    "callback"
+                  ]
+                },
+                "description": "Some hosted-checkout returns include no transaction reference. This endpoint returns 202 with status pending and refresh_required=true; it never treats the redirect as payment proof.",
+                "auth": {
+                  "type": "noauth"
+                }
+              },
+              "response": [],
+              "event": [
+                {
+                  "listen": "test",
+                  "script": {
+                    "type": "text/javascript",
+                    "exec": [
+                      "pm.test(\"Reference-free Chapa browser return is safely acknowledged as pending\", function () {",
+                      "  pm.response.to.have.status(202);",
+                      "  pm.expect(pm.response.json().data.status).to.eql(\"pending\");",
+                      "  pm.expect(pm.response.json().data.refresh_required).to.eql(true);",
                       "});"
                     ]
                   }
