@@ -7,6 +7,10 @@ Rails.application.config.x.outbox_handlers.register("orders.payment_event.receiv
   Orders::ProcessPaymentEventJob.perform_later(outbox_event.payload.fetch("payment_event_id"))
 end
 
+Rails.application.config.x.outbox_handlers.register("orders.payment_event.recovery_requested", priority: 100) do |outbox_event|
+  Orders::ProcessPaymentEventJob.perform_later(outbox_event.payload.fetch("payment_event_id"))
+end
+
 Rails.application.config.x.outbox_handlers.register("orders.payment_reversal.created", priority: 100) do |outbox_event|
   Orders::SubmitRefundJob.perform_later(outbox_event.payload.fetch("refund_id"))
 end

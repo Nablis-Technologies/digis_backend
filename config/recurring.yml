@@ -25,6 +25,10 @@ production:
     class: Orders::EnterSettlementGraceJob
     queue: payments
     schedule: every minute
+  recover_stale_payment_events:
+    class: Orders::ReconcilePaymentEventRecoveryJob
+    queue: payments
+    schedule: every minute
   reconcile_inventory:
     class: Catalog::ReconcileInventoryJob
     queue: default
