@@ -83,6 +83,10 @@ module Ticketing
         price_attributes: { currency: "ETB", amount_minor:, active_from: Time.current },
         inventory_configuration: inventory
       ).value
+      date = @event.event_dates.create!(
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, status: "scheduled"
+      )
+      product.product_accesses.create!(event_date: date, type: "venue", usage_limit: nil)
       assert_predicate Catalog::Products::Activate.call(product:, actor: @manager), :success?
       product.reload.ticket_type
     end

@@ -33,6 +33,10 @@ module Catalog
         idempotency_key: "catalog-phase-acceptance-product"
       )
       assert result.success?, result.error&.message
+      date = @event.event_dates.create!(
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, status: "scheduled"
+      )
+      result.value.product_accesses.create!(event_date: date, type: "venue", usage_limit: nil)
       @product = Catalog::Products::Activate.call(product: result.value, actor: core_users(:super_admin)).value
       assert Core::OutboxEvent.exists?(
         event_type: "catalog.product.activated", aggregate_id: @product.id
