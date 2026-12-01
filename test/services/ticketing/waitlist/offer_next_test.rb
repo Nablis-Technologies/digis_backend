@@ -92,6 +92,10 @@ module Ticketing
           price_attributes: { currency: "ETB", amount_minor:, active_from: Time.current },
           inventory_configuration: { mode: "event_wide", capacity: }
         ).value
+        date = @event.event_dates.create!(
+          starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, status: "scheduled"
+        )
+        product.product_accesses.create!(event_date: date, type: "venue", usage_limit: nil)
         assert_predicate Catalog::Products::Activate.call(product:, actor: @manager), :success?
         product.reload.ticket_type
       end
@@ -133,6 +137,10 @@ module Ticketing
           price_attributes: { currency: "ETB", amount_minor: 1, active_from: Time.current },
           inventory_configuration: { mode: "event_wide", capacity: 1 }
         ).value
+        date = @event.event_dates.create!(
+          starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, status: "scheduled"
+        )
+        product.product_accesses.create!(event_date: date, type: "venue", usage_limit: nil)
         assert_predicate Catalog::Products::Activate.call(product:, actor: @manager), :success?
         @ticket_type = product.reload.ticket_type
         @registration = Ticketing::Registration.create!(
@@ -160,6 +168,7 @@ module Ticketing
         Core::OutboxEvent.where(aggregate_id: [ @registration.id, @ticket_type.event_product_id ]).delete_all
         Catalog::ProductInventory.where(event_product_id: @ticket_type.event_product_id).delete_all
         Catalog::ProductPrice.where(event_product_id: @ticket_type.event_product_id).delete_all
+        Catalog::ProductAccess.where(event_product_id: @ticket_type.event_product_id).delete_all
         Ticketing::TicketType.where(id: @ticket_type.id).delete_all
         Catalog::EventProduct.where(id: @ticket_type.event_product_id).delete_all
       end

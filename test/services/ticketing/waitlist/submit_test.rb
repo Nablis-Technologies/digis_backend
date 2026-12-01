@@ -138,12 +138,22 @@ module Ticketing
           inventory_configuration: { mode: "event_wide", capacity: }
         )
         assert_predicate result, :success?, result.error&.message
-        event_dates.each do |date|
+        grant_dates = event_dates.presence || [ create_event_date(name:) ]
+        grant_dates.each do |date|
           result.value.product_accesses.create!(event_date: date, type: "venue", usage_limit: nil)
         end
         activated = Catalog::Products::Activate.call(product: result.value, actor: @actor)
         assert_predicate activated, :success?, activated.error&.message
         activated.value
+      end
+
+      def create_event_date(name:)
+        @event.event_dates.create!(
+          name: "#{name} date",
+          starts_at: 2.days.from_now,
+          ends_at: 2.days.from_now + 3.hours,
+          status: "scheduled"
+        )
       end
     end
   end
