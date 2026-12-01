@@ -76,6 +76,24 @@ module Catalog
         assert_equal "unavailable", availability_for(product)
       end
 
+      test "fails closed for parking products until parking credential availability is supported" do
+        date = event_date(starts_at: @at + 1.day, ends_at: @at + 1.day + 2.hours)
+        product = Catalog::EventProduct.create!(
+          event: @event,
+          name: "Parking availability",
+          type: "parking",
+          status: "active",
+          inventory_mode: "unlimited",
+          schedule_change_refund_policy: "full_only"
+        )
+        product.product_accesses.create!(event_date: date, type: "parking")
+        Catalog::ProductPrice.create!(
+          event_product: product, type: "base", currency: "ETB", amount_minor: 1_000, active_from: @at - 1.hour
+        )
+
+        assert_equal "unavailable", availability_for(product)
+      end
+
       test "fixed offers require every access date to remain scheduled and future" do
         past_date = event_date(starts_at: @at - 3.hours, ends_at: @at - 1.hour)
         future_date = event_date(starts_at: @at + 1.day, ends_at: @at + 1.day + 2.hours)

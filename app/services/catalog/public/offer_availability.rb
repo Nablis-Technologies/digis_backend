@@ -18,6 +18,7 @@ module Catalog
 
       def call
         return "unavailable" if product.ticket? && product.ticket_type.blank?
+        return "unavailable" if product.credential_bearing? && !product.ticket?
 
         candidates = eligible_date_sets
         return "no_eligible_dates" if candidates.empty?

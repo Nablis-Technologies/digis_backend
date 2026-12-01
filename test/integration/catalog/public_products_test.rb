@@ -79,6 +79,30 @@ module Catalog
       assert_equal false, product.fetch("available")
     end
 
+    test "parking products fail closed without crashing the public products endpoint" do
+      date = @event.event_dates.create!(
+        starts_at: 2.days.from_now, ends_at: 2.days.from_now + 3.hours, status: "scheduled"
+      )
+      parking = Catalog::EventProduct.create!(
+        event: @event,
+        name: "Parking pass",
+        type: "parking",
+        status: "active",
+        inventory_mode: "unlimited",
+        schedule_change_refund_policy: "full_only"
+      )
+      parking.product_accesses.create!(event_date: date, type: "parking")
+      Catalog::ProductPrice.create!(
+        event_product: parking, type: "base", currency: "ETB", amount_minor: 1_000, active_from: 1.hour.ago
+      )
+
+      get "/public/events/#{@event.slug}/products", as: :json
+
+      assert_response :success
+      product = response.parsed_body.fetch("data").find { |item| item.fetch("id") == parking.id }
+      assert_equal false, product.fetch("available")
+    end
+
     test "public ticket products expose covered event-date IDs but not refund allocation weights" do
       ticket = Catalog::Products::CreateDraft.call(
         event: @event, actor: core_users(:super_admin),
