@@ -36,10 +36,12 @@ module Catalog
         prices_by_event = price_from_minor_by_event_id
 
         events.to_h do |event|
+          event_snapshot = lifecycle_by_id.fetch(event.id, {})
           [
             event.id,
             {
-              event_lifecycle: lifecycle_by_id.fetch(event.id, "unscheduled"),
+              event_lifecycle: event_snapshot.fetch(:event_lifecycle, "unscheduled"),
+              upcoming_event_date_count: event_snapshot.fetch(:upcoming_event_date_count, 0),
               ticket_availability: ticket_state_for(event, counts, summaries.fetch(event.id)),
               price_from_minor: prices_by_event[event.id.to_s],
               price_from_currency: currency || event.currency
@@ -128,9 +130,14 @@ module Catalog
         ended = Arel.sql(
           "BOOL_OR(status = 'completed' OR (status = 'scheduled' AND ends_at <= ?))", at
         )
+        upcoming_date_count = Arel.sql(
+          "COUNT(*) FILTER (WHERE status IN ('scheduled', 'postponed') AND starts_at > ? AND ends_at > ?)",
+          at, at
+        )
 
-        Events::EventDate.where(event_id: event_ids).group(:event_id).pluck(:event_id, ongoing, upcoming, ended)
-          .to_h do |event_id, is_ongoing, is_upcoming, is_ended|
+        Events::EventDate.where(event_id: event_ids).group(:event_id)
+          .pluck(:event_id, ongoing, upcoming, ended, upcoming_date_count)
+          .to_h do |event_id, is_ongoing, is_upcoming, is_ended, date_count|
             state = if is_ongoing
               "ongoing"
             elsif is_upcoming
@@ -140,7 +147,7 @@ module Catalog
             else
               "unscheduled"
             end
-            [ event_id, state ]
+            [ event_id, { event_lifecycle: state, upcoming_event_date_count: date_count } ]
           end
       end
 

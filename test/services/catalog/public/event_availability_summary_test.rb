@@ -21,7 +21,10 @@ module Catalog
 
         assert_equal(
           {
-            event_lifecycle: "upcoming", ticket_availability: "available",
+            event_lifecycle: "upcoming", upcoming_event_date_count: @event.event_dates
+              .where(status: %w[scheduled postponed])
+              .where("starts_at > ? AND ends_at > ?", @at, @at).count,
+            ticket_availability: "available",
             price_from_minor: 1_000, price_from_currency: "ETB"
           },
           summary

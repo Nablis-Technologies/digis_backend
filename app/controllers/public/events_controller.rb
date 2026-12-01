@@ -93,7 +93,12 @@ module Public
 
       scope = result.value.scope
       total_count = scope.count
-      dates = apply_pagination(scope.includes(:venue).order(:starts_at, :id))
+      dates = apply_pagination(
+        scope.left_joins(:event_stream)
+          .select("events_event_dates.*, (events_event_streams.id IS NOT NULL) AS has_event_stream")
+          .includes(:venue)
+          .order(:starts_at, :id)
+      )
       render_success(
         I18n.t("event.success.show"), data: dates, pagination: pagination_metadata(total_count),
         serializer_options: { serializer: Events::Public::EventDateSerializer }
@@ -121,7 +126,6 @@ module Public
     def public_event_includes
       [
         :categories, :event_setting, :organization,
-        :recurrence_rule,
         { event_media: { file_attachment: :blob } },
         { event_organizations: :organization }
       ]
@@ -129,7 +133,7 @@ module Public
 
     def event_serializer_includes
       [
-        :categories, :event_media, :event_setting, :organization, :recurrence_rule,
+        :categories, :event_media, :event_setting, :organization,
         { event_organizations: :organization }
       ]
     end

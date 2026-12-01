@@ -40,7 +40,11 @@ class EventsPublicEventsTest < ActionDispatch::IntegrationTest
     refute event.dig("event_setting", "config").key?("event_type")
     refute event.dig("event_setting", "config").key?("allow_waitlist")
     assert_equal "Main show", event.dig("next_event_date", "name")
+    assert_equal @event.event_dates.where(status: %w[scheduled postponed])
+      .where("ends_at > ? AND starts_at > ?", Time.current, Time.current).count,
+                 event.fetch("upcoming_event_date_count")
     assert_equal "Grand Palace", event.dig("next_event_date", "venue", "name")
+    assert_equal "in_person", event.dig("next_event_date", "attendance_format")
     assert_equal "Addis Ababa", event.dig("next_event_date", "venue", "city")
     refute event.key?("event_dates")
     assert event.dig("event_media", 0, "file", "medium").present?
@@ -61,6 +65,29 @@ class EventsPublicEventsTest < ActionDispatch::IntegrationTest
     assert_includes detail.keys, "ticket_availability"
     assert_equal card.fetch("event_lifecycle"), detail.fetch("event_lifecycle")
     assert_equal card.fetch("ticket_availability"), detail.fetch("ticket_availability")
+  end
+
+  test "public event dates expose only a safe derived attendance format" do
+    date = @event.event_dates.first
+    date.create_event_stream!(
+      provider: "zoom",
+      provider_stream_id: "private-stream-id",
+      provider_playback_id: "private-playback-id",
+      access_protection: "signed",
+      status: "scheduled",
+      live_from: date.starts_at - 1.hour,
+      live_until: date.ends_at,
+      replay_enabled: false
+    )
+
+    get "/public/events/#{@event.slug}/dates", as: :json
+
+    assert_response :success
+    online_date = response.parsed_body.fetch("data").find { |item| item.fetch("id") == date.id }
+    assert_equal "hybrid", online_date.fetch("attendance_format")
+    refute online_date.key?("provider_stream_id")
+    refute online_date.key?("provider_playback_id")
+    refute online_date.key?("event_stream")
   end
 
   test "public event detail exposes a safe lineup with whole-event and date-specific participants" do

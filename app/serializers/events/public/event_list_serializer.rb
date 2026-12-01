@@ -8,7 +8,7 @@ module Events
       attributes :id, :slug, :title, :description, :visibility,
                  :timezone, :currency, :published_at, :price_from_minor,
                  :price_from_currency, :event_lifecycle, :ticket_availability,
-                 :next_event_date, :is_recurring
+                 :next_event_date, :is_recurring, :upcoming_event_date_count
 
       has_many :categories, serializer: Events::Public::CategorySerializer
       has_many :event_media, serializer: Events::Public::EventMediaSerializer
@@ -39,6 +39,10 @@ module Events
 
       def is_recurring
         instance_options.fetch(:recurring_event_ids, []).include?(object.id)
+      end
+
+      def upcoming_event_date_count
+        event_status.fetch(:upcoming_event_date_count, 0)
       end
 
       private

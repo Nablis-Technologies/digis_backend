@@ -35,7 +35,11 @@ module Events
         date_ids = Events::EventDate.from(ranked_dates, :ranked_event_dates)
           .where("ranked_event_dates.preview_rank <= ?", bounded_limit)
           .select("ranked_event_dates.id")
-        dates = Events::EventDate.where(id: date_ids).includes(:venue).order(:event_id, :starts_at, :id).to_a
+        dates = Events::EventDate.where(id: date_ids)
+          .left_joins(:event_stream)
+          .select("events_event_dates.*, (events_event_streams.id IS NOT NULL) AS has_event_stream")
+          .includes(:venue)
+          .order(:event_id, :starts_at, :id).to_a
         recurring_event_ids = Events::RecurrenceRule.where(event_id: event_ids).pluck(:event_id).to_set
 
         Preview.new(dates.group_by(&:event_id), recurring_event_ids)
