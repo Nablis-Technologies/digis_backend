@@ -14,8 +14,13 @@ Set these values in the deployment environment:
 - `CHAPA_SECRET_KEY=CHAPA_TEST_...`
 - `CHAPA_WEBHOOK_SECRET=<dashboard webhook secret>`
 - `CHAPA_CALLBACK_URL=https://<app-host>/payments/chapa/callback`
-- `CHAPA_RETURN_URL=https://<app-host>/payments/chapa/callback`
+- `CHAPA_RETURN_URL=https://<frontend-host>/checkout/return`
 - `CHAPA_API_BASE_URL=https://api.chapa.global`
+
+`CHAPA_RETURN_URL` is the browser destination, not the webhook. It must point
+to a frontend route that can resume checkout using the order/payment context
+already held by the client. If Chapa returns without reference query params,
+the backend callback acknowledges `pending`; it does not claim payment success.
 
 Configure the V2 payment/refund webhook endpoint in the Chapa dashboard:
 

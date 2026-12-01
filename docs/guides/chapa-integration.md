@@ -18,13 +18,20 @@ Digis follows this sequence:
 1. Chapa initializes a hosted checkout.
 2. Digis returns the buyer-safe `checkout_url` and keeps the payment
    `processing`.
-3. Chapa redirects or notifies Digis after the payment attempt.
+3. Chapa redirects the browser or notifies Digis after the payment attempt.
 4. Digis verifies the transaction with Chapa.
 5. Only the verified result becomes an `Orders::PaymentEvent`.
 6. Solid Queue processes that event and moves the order to its final state.
 
 Therefore, a caller cannot make an unpaid order successful by sending
 `status=success` to the callback endpoint.
+
+Hosted checkout may return the browser to `CHAPA_RETURN_URL` without a
+transaction reference. The backend acknowledges that browser return as pending;
+the frontend must use its stored order/payment context and the buyer-safe refresh
+endpoint to obtain the authoritative state. Configure `CHAPA_RETURN_URL` to a
+frontend route that can resume checkout. Do not point the browser return at the
+backend callback endpoint if the frontend is expected to render a result screen.
 
 ## 2. Components
 
@@ -34,7 +41,7 @@ Therefore, a caller cannot make an unpaid order successful by sending
 | `Payments::Providers::ChapaAdapter` | Provider-neutral adapter used by Orders |
 | `Payments::Providers::Registration` | Registers Chapa only when enabled and validates preview mode |
 | `Orders::StartPaymentAttempt` | Creates a durable payment attempt and calls the provider |
-| `Orders::PaymentCallbacksController` | Receives the unauthenticated GET redirect |
+| `Orders::PaymentCallbacksController` | Verifies reference-bearing GET redirects and safely acknowledges reference-free browser returns as pending |
 | `Orders::RecordPaymentCallback` | Verifies the transaction and records a normalized event |
 | `Orders::PaymentWebhooksController` | Receives the separate unauthenticated POST webhook |
 | `Orders::RecordPaymentEvent` | Verifies the webhook signature and records the event |
@@ -149,8 +156,8 @@ Postman variables containing secrets:
 | `CHAPA_MODE` | yes | `test` for Render preview |
 | `CHAPA_SECRET_KEY` | yes | Chapa `CHAPA_TEST_...` key |
 | `CHAPA_WEBHOOK_SECRET` | yes | Secret used for raw-body HMAC verification |
-| `CHAPA_CALLBACK_URL` | recommended for hosted checkout | Deployed callback endpoint |
-| `CHAPA_RETURN_URL` | recommended for hosted checkout | Deployed callback endpoint |
+| `CHAPA_CALLBACK_URL` | recommended for hosted checkout | Deployed backend callback endpoint |
+| `CHAPA_RETURN_URL` | recommended for hosted checkout | Frontend checkout-return route that can resume the buyer flow |
 | `CHAPA_API_BASE_URL` | no | Defaults to `https://api.chapa.global` |
 
 Preview safety:
