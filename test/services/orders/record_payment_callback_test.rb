@@ -62,7 +62,7 @@ module Orders
       assert_equal 1, Core::OutboxEvent.where(aggregate_id: first.value.id, event_type: "orders.payment_event.received").count
     end
 
-    test "finds the payment from the transaction reference when ref_id is absent" do
+    test "verifies Chapa payment by its stored merchant reference when ref_id is absent" do
       result = Orders::RecordPaymentCallback.call(
         provider: "chapa", transaction_reference: "tx-ref", provider_reference: nil,
         callback_status: "success"
@@ -70,8 +70,10 @@ module Orders
 
       assert_predicate result, :success?, result.error&.message
       assert_equal @payment.id, result.value.payment_id
-      assert_equal "payment.pending", result.value.event_type
-      assert_empty @adapter.verify_calls
+      assert_equal "payment.succeeded", result.value.event_type
+      assert_equal [
+        { merchant_reference: "merchant-ref", idempotency_key: "tx-ref" }
+      ], @adapter.verify_calls
     end
 
     test "finds the payment by its persisted provider merchant reference" do
@@ -84,8 +86,10 @@ module Orders
 
       assert_predicate result, :success?, result.error&.message
       assert_equal @payment.id, result.value.payment_id
-      assert_equal "payment.pending", result.value.event_type
-      assert_empty @adapter.verify_calls
+      assert_equal "payment.succeeded", result.value.event_type
+      assert_equal [
+        { merchant_reference: "merchant-ref", idempotency_key: "merchant-ref" }
+      ], @adapter.verify_calls
     end
 
     test "verifies with the V2 provider reference while locating by merchant reference" do

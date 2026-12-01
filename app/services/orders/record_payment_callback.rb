@@ -21,7 +21,7 @@ module Orders
       payment = find_payment
       return failure(callback_error(:payment_not_found, code: "payment_not_found", status: :not_found)) unless payment
 
-      verified = verify_payment
+      verified = verify_payment(payment:)
       persist_event(payment, verified)
     rescue KeyError, ArgumentError
       failure(callback_error(:provider_unavailable, code: "provider_unavailable", status: :service_unavailable))
@@ -44,15 +44,20 @@ module Orders
       Orders::Payment.find_by(provider:, provider_reference: provider_reference)
     end
 
-    def verify_payment
-      return Payments::Providers::Result.unknown(raw_status: "provider_reference_missing") if provider_reference.blank?
+    def verify_payment(payment:)
+      reference = verification_reference(payment)
+      return Payments::Providers::Result.unknown(raw_status: "provider_reference_missing") unless reference
 
       adapter = Payments::Providers::Registry.fetch(provider)
-      result = adapter.verify(
-        provider_reference:,
-        idempotency_key: transaction_reference
-      )
+      result = adapter.verify(**reference, idempotency_key: transaction_reference)
       result.is_a?(Payments::Providers::Result) ? result : Payments::Providers::Result.from_provider_response(result)
+    end
+
+    def verification_reference(payment)
+      return { provider_reference: } if provider_reference.present?
+      return unless provider == "chapa" && payment.provider_merchant_reference.present?
+
+      { merchant_reference: payment.provider_merchant_reference }
     end
 
     def persist_event(payment, verified)
