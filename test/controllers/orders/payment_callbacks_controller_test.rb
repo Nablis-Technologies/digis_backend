@@ -22,11 +22,15 @@ module Orders
       assert_equal "payment-id", response.parsed_body.dig("data", "payment_id")
     end
 
-    test "returns a localized error when the provider is missing" do
+    test "acknowledges a Chapa browser return that has no transaction references" do
       get "/payments/chapa/callback"
 
-      assert_response :bad_request
-      assert_equal "invalid_callback", response.parsed_body.fetch("code")
+      assert_response :accepted
+      assert_equal "no-store", response.headers.fetch("Cache-Control")
+      assert_equal true, response.parsed_body.fetch("success")
+      assert_equal "pending", response.parsed_body.dig("data", "status")
+      assert_equal true, response.parsed_body.dig("data", "refresh_required")
+      assert_equal I18n.t("orders.payments.callbacks.pending"), response.parsed_body.fetch("message")
     end
 
     test "accepts V2 merchant and Chapa reference callback parameters" do

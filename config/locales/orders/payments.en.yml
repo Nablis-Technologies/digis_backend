@@ -41,6 +41,7 @@ en:
           payment_event_processing_failed: "The payment notification could not be processed"
       callbacks:
         received: "Payment callback verified"
+        pending: "Payment confirmation is pending. Refresh the order to check its final status."
         errors:
           invalid_callback: "The payment callback is invalid"
           payment_not_found: "The payment callback does not match a payment attempt"
