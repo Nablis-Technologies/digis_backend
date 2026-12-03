@@ -42,7 +42,7 @@ gem "rack-cors"
 gem "jwt"
 gem "pundit"
 gem "active_model_serializers", "~> 0.10.15"
-gem "ransack"
+gem "ransack", "~> 4.4.4"
 
 group :development, :test do
   # See https://guides.rubyonrails.org/debugging_rails_applications.html#debugging-with-the-debug-gem
