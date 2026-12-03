@@ -144,6 +144,26 @@ module Catalog
         assert_equal "draft", draft.reload.status
       end
 
+      test "activation rejects a ticket product without event-date admission coverage" do
+        result = Catalog::Products::CreateDraft.call(
+          event: @event,
+          actor: @actor,
+          product_attributes: { name: "Uncovered ticket", type: "ticket" },
+          ticket_type_attributes: {
+            audience: "public", approval_mode: "automatic", date_selection: "fixed", admissions_per_unit: 1
+          },
+          price_attributes: { currency: "ETB", amount_minor: 1_000, active_from: 1.hour.ago },
+          inventory_configuration: { mode: "unlimited" }
+        )
+        assert result.success?, result.error&.message
+
+        activated = Activate.call(product: result.value, actor: @actor)
+
+        assert activated.failure?
+        assert_match(/at least one event date/i, activated.error.message)
+        assert_equal "draft", result.value.reload.status
+      end
+
       test "activation succeeds when zoned venue access has an explicit zone grant" do
         draft = create_draft(event: @event, name: "Granted Pass").value
         Catalog::ProductPrice.create!(
