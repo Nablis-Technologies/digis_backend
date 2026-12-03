@@ -23,14 +23,15 @@ module Organizations
 
     def create
       attributes = invitation_params
-      invitation = MembershipInvitation.new(organization: @organization, role: attributes[:role])
+      role = invitation_role
+      invitation = MembershipInvitation.new(organization: @organization, role:)
       authorize invitation, :create?
       result = MembershipInvitations::Create.call(
         organization: @organization,
         actor: current_user,
         phone: attributes[:phone],
         email: attributes[:email],
-        role: attributes[:role],
+        role:,
         idempotency_key:,
         ip_address: request.remote_ip
       )
@@ -121,7 +122,11 @@ module Organizations
     end
 
     def invitation_params
-      params.require(:membership_invitation).permit(:phone, :email, :role)
+      params.require(:membership_invitation).permit(:phone, :email)
+    end
+
+    def invitation_role
+      params.require(:membership_invitation)[:role]
     end
 
     def invitation_response(invitation, token)

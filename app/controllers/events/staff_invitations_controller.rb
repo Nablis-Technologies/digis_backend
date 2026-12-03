@@ -22,14 +22,15 @@ module Events
 
     def create
       attributes = invitation_params
-      invitation = StaffInvitation.new(event: @event, role: attributes[:role])
+      role = invitation_role
+      invitation = StaffInvitation.new(event: @event, role:)
       authorize invitation, :create?
       result = StaffInvitations::Create.call(
         event: @event,
         actor: current_user,
         phone: attributes[:phone],
         email: attributes[:email],
-        role: attributes[:role],
+        role:,
         assignment_expires_at: attributes[:assignment_expires_at],
         idempotency_key:,
         ip_address: request.remote_ip
@@ -122,7 +123,11 @@ module Events
     end
 
     def invitation_params
-      params.require(:staff_invitation).permit(:phone, :email, :role, :assignment_expires_at)
+      params.require(:staff_invitation).permit(:phone, :email, :assignment_expires_at)
+    end
+
+    def invitation_role
+      params.require(:staff_invitation)[:role]
     end
 
     def invitation_response(invitation, token)

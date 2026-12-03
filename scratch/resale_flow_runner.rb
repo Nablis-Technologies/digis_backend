@@ -22,7 +22,7 @@ def api_post(path, body, token = nil, idempotency_key = nil)
 
   res = http.request(req)
   parsed = JSON.parse(res.body) rescue { "raw" => res.body }
-  [res.code.to_i, parsed]
+  [ res.code.to_i, parsed ]
 end
 
 def api_get(path, token = nil)
@@ -38,7 +38,7 @@ def api_get(path, token = nil)
 
   res = http.request(req)
   parsed = JSON.parse(res.body) rescue { "raw" => res.body }
-  [res.code.to_i, parsed]
+  [ res.code.to_i, parsed ]
 end
 
 # 1. Login Seller (Attendee: +251911000003)
@@ -61,7 +61,7 @@ code, res = api_post(
   {
     "phone" => "+251911000003",
     "package_quantity" => 1,
-    "answers" => [{ "question_key" => "full_name", "value" => "Attendee Seller" }],
+    "answers" => [ { "question_key" => "full_name", "value" => "Attendee Seller" } ],
     "consents" => []
   },
   seller_token,
@@ -76,11 +76,11 @@ puts "\nRequesting order quote..."
 code, res = api_post(
   "/events/#{event_id}/order_quotes",
   {
-    "items" => [{
+    "items" => [ {
       "event_product_id" => product_id,
       "quantity" => 1,
       "registration_id" => registration_id
-    }],
+    } ],
     "charge_currency" => "ETB",
     "provider" => "chapa",
     "payment_method" => "telebirr"
