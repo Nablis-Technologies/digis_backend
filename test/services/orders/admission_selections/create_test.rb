@@ -1631,9 +1631,16 @@ module Orders
           price_attributes: { currency: "ETB", amount_minor: 1_000, active_from: Time.current },
           inventory_configuration: { mode: "event_wide", capacity: 1 }
         ).value
-        assert_predicate Catalog::Products::Activate.call(product:, actor: manager), :success?
-        @product = product.reload
-        @ticket_type = @product.ticket_type
+        @product = product
+        @ticket_type = product.ticket_type
+        @event_date = @event.event_dates.create!(
+          starts_at: 2.days.from_now,
+          ends_at: 2.days.from_now + 3.hours,
+          status: "scheduled"
+        )
+        @product.product_accesses.create!(event_date: @event_date, type: "venue")
+        assert_predicate Catalog::Products::Activate.call(product: @product, actor: manager), :success?
+        @product.reload
         @product.inventories.find_by!(event_date_id: nil).update!(sold_count: 1)
         @registration = Ticketing::Registration.create!(
           event: @event,
@@ -1663,6 +1670,7 @@ module Orders
         Catalog::ProductPrice.where(event_product_id: @product&.id).delete_all
         Ticketing::TicketType.where(id: @ticket_type&.id).delete_all
         Catalog::EventProduct.where(id: @product&.id).delete_all
+        Events::EventDate.where(id: @event_date&.id).delete_all
       end
 
       test "waitlist offer work and admission inventory preflight serialize on the ticket type" do
