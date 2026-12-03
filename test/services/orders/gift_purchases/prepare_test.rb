@@ -45,7 +45,7 @@ module Orders
           assert_equal "Happy birthday!", result.value.note
           assert_equal "gift_pending_claim", result.value.registration.status
           assert_equal Core::User.find_by!(phone: "+251911000101"), result.value.recipient
-          assert_equal @event_date.ends_at, result.value.expires_at
+          assert_equal @event_date.reload.ends_at, result.value.expires_at
         end
       end
 

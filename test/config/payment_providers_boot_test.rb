@@ -12,7 +12,12 @@ class PaymentProvidersBootTest < ActiveSupport::TestCase
       "CHAPA_ENABLED" => "true",
       "CHAPA_MODE" => "test",
       "CHAPA_SECRET_KEY" => "CHAPA_TEST_boot-test",
-      "CHAPA_WEBHOOK_SECRET" => "webhook-secret"
+      "CHAPA_WEBHOOK_SECRET" => "webhook-secret",
+      "FIL_ENDPOINT" => "https://storage.example.test",
+      "FIL_REGION" => "us-east-1",
+      "FIL_BUCKET" => "digis-test",
+      "FIL_ACCESS_KEY" => "test-access-key",
+      "FIL_SECRET_KEY" => "test-secret-key"
     }
     _stdout, stderr, status = Open3.capture3(
       environment,

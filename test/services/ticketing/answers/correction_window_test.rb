@@ -19,7 +19,7 @@ module Ticketing
         registration = create_registration(product:)
 
         assert defined?(CorrectionWindow), "Ticketing::Answers::CorrectionWindow should be implemented"
-        assert_equal earliest.starts_at - 3_600.seconds, CorrectionWindow.call(registration:)
+        assert_equal earliest.reload.starts_at - 3_600.seconds, CorrectionWindow.call(registration:)
       end
 
       test "returns no cutoff when neither product access nor event has a schedule" do
@@ -47,7 +47,7 @@ module Ticketing
         registration = create_registration(product:, selected_event_date: selected)
 
         assert defined?(CorrectionWindow), "Ticketing::Answers::CorrectionWindow should be implemented"
-        assert_equal selected.starts_at - 3_600.seconds, CorrectionWindow.call(registration:)
+        assert_equal selected.reload.starts_at - 3_600.seconds, CorrectionWindow.call(registration:)
       end
 
       private

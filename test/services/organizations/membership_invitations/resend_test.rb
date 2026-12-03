@@ -20,7 +20,7 @@ module Organizations
       test "rotates the pending claim token and increments delivery revision without extending expiry" do
         invitation, old_token = create_pending
         old_digest = invitation.claim_token_digest
-        original_expiry = invitation.expires_at
+        original_expiry = invitation.reload.expires_at
         previous_delivery_count = delivery_count
 
         result = resend(invitation:, actor: @owner, key: "resend-rotate")

@@ -15,7 +15,7 @@ module Events
       test "rotates the token without extending invitation expiry and publishes the new revision" do
         invitation, old_token = create_pending
         original_digest = invitation.claim_token_digest
-        original_expiry = invitation.expires_at
+        original_expiry = invitation.reload.expires_at
         original_delivery_count = delivery_count(invitation)
 
         result = resend(invitation:, actor: @owner, key: "event-resend-rotate")

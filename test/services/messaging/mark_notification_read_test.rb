@@ -21,11 +21,11 @@ module Messaging
     test "mark read is a naturally idempotent state set" do
       result = Messaging::MarkNotificationRead.call(notification: @notification, user: @user)
       assert_predicate result, :success?, result.error&.message
-      first_read_at = result.value.read_at
+      first_read_at = @notification.reload.read_at
 
       replay = Messaging::MarkNotificationRead.call(notification: @notification, user: @user)
       assert_predicate replay, :success?, replay.error&.message
-      assert_equal first_read_at, replay.value.read_at
+      assert_equal first_read_at, @notification.reload.read_at
     end
 
     test "another user cannot mark the notification read" do

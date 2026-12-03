@@ -35,7 +35,7 @@ module Messaging
     test "a terminal delivery is a replay no-op" do
       delivery = create_messaging_delivery(notification: @notification, status: "delivered")
       delivery.update!(delivered_at: 1.minute.ago)
-      delivered_at = delivery.delivered_at
+      delivered_at = delivery.reload.delivered_at
 
       result = Messaging::DeliverNotification.call(delivery:)
 
