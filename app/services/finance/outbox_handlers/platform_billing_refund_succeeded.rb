@@ -9,6 +9,8 @@ module Finance
 
       def call
         refund = Orders::Refund.find(event.payload.fetch("refund_id"))
+        return success(nil) unless refund.payment_id
+
         payment = Orders::Payment.find(refund.payment_id)
         return success(nil) unless payment.billing_payment?
 
