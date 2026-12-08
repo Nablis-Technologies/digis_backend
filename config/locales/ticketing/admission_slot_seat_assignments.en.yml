@@ -1,0 +1,12 @@
+en:
+  ticketing:
+    admission_slot_seat_assignments:
+      errors:
+        invalid_source: The ticket does not match its fulfilled order item.
+        reservation_set_incomplete: Committed seat reservations do not match every admission slot.
+        seat_reservation_not_committed: Ticket seats must be committed before package issuance.
+        assignment_invalid: The seat assignment is invalid.
+        assignment_conflict: The seat assignment conflicts with an existing assignment.
+        invalid_release_source: The seat release source is invalid.
+        seat_assignment_not_releasable: Seat assignments remain active until access is terminally revoked.
+        assignment_release_failed: The seat assignment could not be released.
