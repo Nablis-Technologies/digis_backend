@@ -8,13 +8,14 @@ module Catalog
     class ReserveSeats < Core::BaseService
       Assignment = Data.define(:event_date_id, :package_unit_number, :admission_position, :seat_id)
       UUID_PATTERN = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i
+      TIMESTAMP_FRACTIONAL_DIGITS = 6
 
       def initialize(reservation_group_id:, order_item:, event_date_id:, seat_assignments:, expires_at:)
         @reservation_group_id = reservation_group_id.to_s
         @order_item = order_item
         @event_date_id = event_date_id.to_s
         @raw_seat_assignments = Array(seat_assignments)
-        @expires_at = expires_at&.to_time&.utc
+        @expires_at = expires_at&.to_time&.round(TIMESTAMP_FRACTIONAL_DIGITS)&.utc
       end
 
       def call

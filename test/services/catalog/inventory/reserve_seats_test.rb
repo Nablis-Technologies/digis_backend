@@ -44,6 +44,33 @@ module Catalog
         assert_equal 2, Catalog::EventSeatReservation.where(order_item: @order_item).count
       end
 
+      test "accepts expiry values with sub-microsecond precision from the persisted order" do
+        result = reserve(
+          assignments: [
+            assignment("seat-1", package_unit_number: 1, admission_position: 1),
+            assignment("seat-2", package_unit_number: 1, admission_position: 2)
+          ],
+          expires_at: @expires_at + Rational(1, 10_000_000)
+        )
+
+        assert result.success?, result.error&.message
+        assert_equal @order.reload.expires_at, result.value.first.expires_at
+      end
+
+      test "rejects a reservation expiry that differs at persisted timestamp precision" do
+        result = reserve(
+          assignments: [
+            assignment("seat-1", package_unit_number: 1, admission_position: 1),
+            assignment("seat-2", package_unit_number: 1, admission_position: 2)
+          ],
+          expires_at: @expires_at + Rational(1, 1_000_000)
+        )
+
+        assert result.failure?
+        assert_equal "seat_reservation_invalid", result.error.code
+        assert_empty Catalog::EventSeatReservation.where(order_item: @order_item)
+      end
+
       test "rejects duplicate or foreign seats without creating a partial hold" do
         result = reserve(assignments: [
           assignment("seat-1", package_unit_number: 1, admission_position: 1),
@@ -207,13 +234,13 @@ module Catalog
         [ order, item ]
       end
 
-      def reserve(assignments:)
+      def reserve(assignments:, expires_at: @expires_at)
         ReserveSeats.call(
           reservation_group_id: @order_item.id,
           order_item: @order_item,
           event_date_id: @date.id,
           seat_assignments: assignments,
-          expires_at: @expires_at
+          expires_at:
         )
       end
 
