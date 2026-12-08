@@ -11,7 +11,9 @@ module Events
         @event = events_events(:ready_listing)
         @owner = core_users(:attendee)
         @manager = core_users(:super_admin)
-        @product = create_package_product(admissions_per_unit: 1, delegation_enabled: false, transferable: false)
+        @product = create_package_product(
+          admissions_per_unit: 1, delegation_enabled: false, transferable: false, assigned_seating: false
+        )
         @registration = create_confirmed_registration
         @ticket = Ticketing::Packages::Issue.call(registration: @registration, unit_number: 1).value
       end

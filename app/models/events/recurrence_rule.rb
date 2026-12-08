@@ -27,10 +27,18 @@ module Events
     # Removing a recurrence rule must also remove the dates it generated,
     # otherwise they orphan (and a recreated rule would duplicate them).
     def destroy_generated_dates
-      dates = event.event_dates
-                  .where("source_key LIKE ?", "recurrence-#{id}-%")
-                  .preload(:event_participants, :access_zones, :event_stream, :refund_items)
-                  .to_a
+      date_scope = event.event_dates.where("source_key LIKE ?", "recurrence-#{id}-%")
+      date_ids = date_scope.select(:id)
+      if Catalog::EventSeatReservation.where(event_date_id: date_ids).exists? ||
+          Ticketing::AdmissionSlotSeatAssignment.where(event_date_id: date_ids).exists?
+        errors.add(:base, I18n.t("events.recurrence_rule.errors.seat_history_prevents_date_deletion"))
+        throw :abort
+      end
+
+      dates = date_scope.preload(
+        :event_participants, :access_zones, :event_stream, :refund_items, :event_date_seat_maps,
+        :event_seat_reservations, :admission_slot_seat_assignments
+      ).to_a
       dates.each(&:destroy!)
     end
   end
