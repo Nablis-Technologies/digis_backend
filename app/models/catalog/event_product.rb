@@ -60,6 +60,8 @@ module Catalog
     validate :max_per_order_gte_min
     validate :sales_window_order
     validate :ticket_type_presence_policy
+    validate :sales_window_immutable_while_seat_mapped, if: :sales_window_changed?
+    before_validation :lock_seat_inventory_for_sales_window_change, if: :sales_window_changed?
 
     scope :active, -> { where(status: "active") }
     scope :tickets, -> { where(type: "ticket") }
@@ -110,6 +112,27 @@ module Catalog
       else
         errors.add(:ticket_type, I18n.t("catalog.event_product.errors.ticket_type_not_allowed")) if ticket_type.present?
       end
+    end
+
+    def sales_window_changed?
+      will_save_change_to_sales_start_at? || will_save_change_to_sales_end_at?
+    end
+
+    def lock_seat_inventory_for_sales_window_change
+      return if id.blank? || !self.class.connection.transaction_open?
+
+      Catalog::ProductSeatingLock.acquire!(product_ids: [ id ])
+      date_ids = product_accesses.where(type: "venue").order(:event_date_id).pluck(:event_date_id)
+      Events::EventDateSeatMap.lock_inventory!(date_ids) if date_ids.any?
+    end
+
+    def sales_window_immutable_while_seat_mapped
+      return if id.blank?
+      return unless Catalog::SeatSectionProduct.joins(:product_access).exists?(
+        catalog_product_accesses: { event_product_id: id, seating_mode: "assigned_seating" }
+      )
+
+      errors.add(:sales_start_at, I18n.t("catalog.event_product.errors.sales_window_immutable_with_seats"))
     end
   end
 end
