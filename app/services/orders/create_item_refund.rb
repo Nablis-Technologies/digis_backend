@@ -17,11 +17,13 @@ module Orders
     ].freeze
 
     def initialize(
-      payment:, order_item:, quantity:, reason_code:, idempotency_key:, ticket: nil,
+      order_item:, quantity:, reason_code:, idempotency_key:, payment: nil, manual_tender: nil, ticket: nil,
       event_date: nil, event_date_change: nil, event_cancellation: nil, restock: false,
       preloaded_scope: nil
     )
       @payment = payment
+      @manual_tender = manual_tender
+      @invalid_source = [ payment, manual_tender ].count(&:present?) != 1
       @order_item = order_item
       @quantity = quantity.to_i
       @reason_code = reason_code.to_s.strip.downcase
@@ -38,11 +40,14 @@ module Orders
 
     def call
       return failure(refund_error(:invalid_idempotency_key, code: "invalid_idempotency_key")) if @initialization_error
+      return failure(refund_error(:refund_scope_invalid, code: "refund_scope_invalid")) if @invalid_source
       return failure(refund_error(:refund_reason_not_allowed, code: "refund_reason_not_allowed")) unless ITEM_REFUND_REASONS.include?(reason_code)
 
       refund = ActiveRecord::Base.transaction do
         scope = preloaded_scope || load_scope
-        payment = scope.fetch(:payment)
+        payment = scope[:payment]
+        manual_tender = scope[:manual_tender]
+        source = payment || manual_tender
         locked_items = scope.fetch(:locked_items)
         locked_gifts = scope.fetch(:locked_gifts, [])
         locked_tickets = scope.fetch(:locked_tickets)
@@ -59,7 +64,8 @@ module Orders
 
         existing = prior_refunds.find { |prior_refund| prior_refund.idempotency_key == idempotency_key.to_s }
         if existing
-          unless existing.payment_id == payment.id && existing.type == "item_refund"
+          unless existing.payment_id == payment&.id && existing.manual_tender_id == manual_tender&.id &&
+              existing.type == "item_refund"
             raise RefundAbort, refund_error(:idempotency_conflict, code: "idempotency_conflict")
           end
           next existing
@@ -72,7 +78,7 @@ module Orders
           gift_purchase && @ticket.nil? && row.order_item_id == item.id && row.unit_number == 1
         end
         event_date = locked_dates.find { |row| row.id == @event_date&.id }
-        validate_request!(payment, item, ticket, event_date, refundable_prior_items, gift_purchase:)
+        validate_request!(source, item, ticket, event_date, refundable_prior_items, gift_purchase:)
 
         calculation = refund_calculation(
           item:, event_date:, locked_items:, locked_adjustments:, prior_items: refundable_prior_items
@@ -80,12 +86,14 @@ module Orders
         validate_cumulative_value!(item, refundable_prior_items, calculation.refund_amount.amount_minor)
         refund = Orders::Refund.create!(
           payment:,
+          manual_tender:,
           event_cancellation:,
           type: "item_refund",
           idempotency_key: idempotency_key.to_s,
           amount_minor: calculation.refund_amount.amount_minor,
-          currency: payment.currency,
-          status: "created",
+          currency: source.currency,
+          status: manual_tender ? "manual_review" : "created",
+          pending_reason: manual_tender ? "manual_cash_refund_requires_evidence" : nil,
           reason_code:,
           reason: I18n.t("orders.refunds.reasons.#{reason_code}")
         )
@@ -97,7 +105,7 @@ module Orders
           reason: reason_code
         )
         create_adjustment_allocations!(refund_item, calculation.adjustment_allocations)
-        publish_refund!(refund, payment, item, ticket, event_date)
+        publish_refund!(refund, source, item, ticket, event_date)
         refund
       end
 
@@ -122,23 +130,30 @@ module Orders
 
     private
 
-    attr_reader :payment, :order_item, :quantity, :reason_code, :idempotency_key,
+    attr_reader :payment, :manual_tender, :order_item, :quantity, :reason_code, :idempotency_key,
                 :event_date_change, :event_cancellation, :restock, :preloaded_scope
 
     def load_scope
-      locked_payment = Orders::Payment.lock.find(@payment.id)
-      locked_items = Orders::OrderItem.where(order_id: locked_payment.order_id).order(:id).lock.to_a
+      locked_payment = @payment && Orders::Payment.lock.find(@payment.id)
+      locked_tender = @manual_tender && Orders::ManualTender.lock.find(@manual_tender.id)
+      order_id = (locked_payment || locked_tender).order_id
+      locked_items = Orders::OrderItem.where(order_id:).order(:id).lock.to_a
       # Claims take these locks in item-then-gift order. Lock gifts before the
       # ticket snapshot so a winning claim cannot leave a refund with no ticket.
       locked_gifts = Orders::GiftPurchase.where(order_item_id: locked_items.map(&:id)).order(:id).lock.to_a
       locked_tickets = Ticketing::Ticket.where(order_item_id: locked_items.map(&:id))
         .includes(:current_credential_generation).order(:id).lock.to_a
       locked_dates = lock_dates
-      prior_refunds = Orders::Refund.where(payment_id: locked_payment.id).order(:id).lock.to_a
+      prior_refunds = if locked_payment
+        Orders::Refund.where(payment_id: locked_payment.id).order(:id).lock.to_a
+      else
+        Orders::Refund.where(manual_tender_id: locked_tender.id).order(:id).lock.to_a
+      end
       prior_items = Orders::RefundItem.where(refund_id: prior_refunds.map(&:id)).order(:id).lock.to_a
-      locked_adjustments = Orders::OrderAdjustment.where(order_id: locked_payment.order_id).order(:id).lock.to_a
+      locked_adjustments = Orders::OrderAdjustment.where(order_id:).order(:id).lock.to_a
       {
         payment: locked_payment,
+        manual_tender: locked_tender,
         locked_items:,
         locked_gifts:,
         locked_tickets:,
@@ -156,13 +171,17 @@ module Orders
       Events::EventDate.where(id: ids).order(:id).lock.to_a
     end
 
-    def validate_request!(locked_payment, item, ticket, event_date, prior_items, gift_purchase:)
-      abort_with(:payment_not_refundable, code: "payment_not_refundable") unless
-        locked_payment.status == "succeeded" && locked_payment.accepted_at.present?
+    def validate_request!(source, item, ticket, event_date, prior_items, gift_purchase:)
+      accepted = if source.is_a?(Orders::Payment)
+        source.status == "succeeded" && source.accepted_at.present?
+      else
+        source.status == "accepted" && source.accepted_at.present?
+      end
+      abort_with(:payment_not_refundable, code: "payment_not_refundable") unless accepted
       abort_with(:refund_scope_invalid, code: "refund_scope_invalid") unless item
       abort_with(:refund_quantity_invalid, code: "refund_quantity_invalid") unless quantity.positive?
       abort_with(:refund_quantity_invalid, code: "refund_quantity_invalid") if quantity > item.quantity
-      abort_with(:refund_item_currency_invalid, code: "refund_item_currency_invalid") unless item.charge_currency == locked_payment.currency
+      abort_with(:refund_item_currency_invalid, code: "refund_item_currency_invalid") unless item.charge_currency == source.currency
 
       if item.type_snapshot == "ticket"
         # A resale order item is a paid acquisition snapshot, not the row that
@@ -170,15 +189,16 @@ module Orders
         # omits ticket_id; a not-yet-claimed paid gift also has no ticket row.
         # Both still refund through their immutable source order item.
         gift_without_ticket = !ticket && gift_purchase.present?
+        unissued_cancelled_ticket = !ticket && event_cancellation_covers_order?(source)
         abort_with(:package_required, code: "package_required") unless
-          ticket || item.resale_listing_id.present? || gift_without_ticket
+          ticket || item.resale_listing_id.present? || gift_without_ticket || unissued_cancelled_ticket
       elsif ticket
         abort_with(:refund_scope_invalid, code: "refund_scope_invalid") unless ticket.order_item_id == item.id
       end
 
       validate_ticket_scope!(item, ticket, gift_purchase:)
       validate_date_scope!(item, ticket, event_date, prior_items)
-      validate_date_change_scope!(locked_payment, event_date)
+      validate_date_change_scope!(source, event_date)
     end
 
     def validate_ticket_scope!(item, ticket, gift_purchase:)
@@ -189,6 +209,10 @@ module Orders
       return if expired_incomplete_gift_ticket?(gift_purchase, ticket)
 
       abort_with(:package_already_refunded, code: "package_already_refunded")
+    end
+
+    def event_cancellation_covers_order?(_source)
+      reason_code == "event_cancellation" && event_cancellation&.id.present?
     end
 
     def expired_incomplete_gift_ticket?(gift_purchase, ticket)
@@ -219,9 +243,9 @@ module Orders
       end
     end
 
-    def validate_date_change_scope!(locked_payment, event_date)
+    def validate_date_change_scope!(source, event_date)
       return unless event_date_change
-      order_event_id = Orders::Order.where(id: locked_payment.order_id).pick(:event_id)
+      order_event_id = Orders::Order.where(id: source.order_id).pick(:event_id)
       valid = event_date && event_date_change.event_id == order_event_id &&
         event_date_change.event_date_id == event_date.id
       abort_with(:refund_date_change_invalid, code: "refund_date_change_invalid") unless valid
@@ -342,15 +366,16 @@ module Orders
       end
     end
 
-    def publish_refund!(refund, locked_payment, item, ticket, event_date)
+    def publish_refund!(refund, source, item, ticket, event_date)
       result = Core::Outbox::Publish.call(
         topic: "orders",
         event_type: "orders.refund.created",
-        aggregate: locked_payment,
+        aggregate: source,
         payload: {
           refund_id: refund.id,
-          payment_id: locked_payment.id,
-          order_id: locked_payment.order_id,
+          payment_id: source.is_a?(Orders::Payment) ? source.id : nil,
+          manual_tender_id: source.is_a?(Orders::ManualTender) ? source.id : nil,
+          order_id: source.order_id,
           order_item_id: item.id,
           ticket_id: ticket&.id,
           event_date_id: event_date&.id,

@@ -9,6 +9,7 @@ class CreateFinanceLedgerEntries < ActiveRecord::Migration[8.1]
       t.uuid :event_id
       t.uuid :order_id
       t.uuid :payment_id
+      t.uuid :manual_tender_id
       t.uuid :refund_id
       t.uuid :reverses_entry_id
       t.string :type, null: false
@@ -28,6 +29,7 @@ class CreateFinanceLedgerEntries < ActiveRecord::Migration[8.1]
               name: "idx_finance_ledger_entries_on_event_created_at"
     add_index :finance_ledger_entries, :order_id
     add_index :finance_ledger_entries, :payment_id
+    add_index :finance_ledger_entries, :manual_tender_id
     add_index :finance_ledger_entries, :refund_id
     add_index :finance_ledger_entries, :reverses_entry_id
 
@@ -40,6 +42,9 @@ class CreateFinanceLedgerEntries < ActiveRecord::Migration[8.1]
     add_check_constraint :finance_ledger_entries,
       "currency ~ '^[A-Z]{3}$'",
       name: "finance_ledger_entries_currency_check"
+    add_check_constraint :finance_ledger_entries,
+      "payment_id IS NULL OR manual_tender_id IS NULL",
+      name: "finance_ledger_entries_single_tender_source_check"
     add_check_constraint :finance_ledger_entries,
       "((type = 'sale' AND amount_minor > 0) OR " \
       "(type IN ('platform_fee','processing_fee','refund','chargeback','payout') AND amount_minor < 0) OR " \
