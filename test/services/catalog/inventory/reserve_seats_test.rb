@@ -45,25 +45,27 @@ module Catalog
       end
 
       test "accepts expiry values with sub-microsecond precision from the persisted order" do
+        persisted_expiry = @order.reload.expires_at
         result = reserve(
           assignments: [
             assignment("seat-1", package_unit_number: 1, admission_position: 1),
             assignment("seat-2", package_unit_number: 1, admission_position: 2)
           ],
-          expires_at: @expires_at + Rational(1, 10_000_000)
+          expires_at: persisted_expiry + Rational(1, 10_000_000)
         )
 
         assert result.success?, result.error&.message
-        assert_equal @order.reload.expires_at, result.value.first.expires_at
+        assert_equal persisted_expiry, result.value.first.expires_at
       end
 
       test "rejects a reservation expiry that differs at persisted timestamp precision" do
+        persisted_expiry = @order.reload.expires_at
         result = reserve(
           assignments: [
             assignment("seat-1", package_unit_number: 1, admission_position: 1),
             assignment("seat-2", package_unit_number: 1, admission_position: 2)
           ],
-          expires_at: @expires_at + Rational(1, 1_000_000)
+          expires_at: persisted_expiry + Rational(1, 1_000_000)
         )
 
         assert result.failure?
