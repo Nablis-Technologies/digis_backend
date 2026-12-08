@@ -8,7 +8,8 @@ module Catalog
       setup do
         @event = events_events(:ready_listing)
         @date = Events::EventDate.create!(event: @event, starts_at: 1.day.from_now,
-                                          ends_at: 1.day.from_now + 4.hours)
+                                          ends_at: 1.day.from_now + 4.hours,
+                                          venue: events_venues(:main_hall))
         @product = Catalog::EventProduct.create!(event: @event, name: "Festival Pass",
                                                   type: "merchandise", status: "draft",
                                                   inventory_mode: "unlimited")
@@ -75,6 +76,31 @@ module Catalog
 
         assert result.success?, result.error&.message
         assert_equal 2, result.value.product_accesses.count
+      end
+
+      test "replacing_assigned_accesses_removes_their_section_mappings" do
+        ticket = Catalog::Products::CreateDraft.call(
+          event: @event,
+          actor: core_users(:super_admin),
+          product_attributes: { name: "Assigned ticket", type: "ticket" },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 1 },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: events_venues(:main_hall), version: 2, status: "published", published_at: Time.current,
+          geometry: { "shapes" => [], "sections" => [], "seats" => [] }
+        )
+        map = Events::EventDateSeatMap.create!(event_date: @date, venue_seat_map_revision: revision)
+        map.event_seats.create!(seat_key: "a1", section_key: "main", row_label: "A", seat_label: "1", x: 1, y: 1)
+        access = ticket.product_accesses.create!(event_date: @date, type: "venue", seating_mode: "assigned_seating")
+        mapping = Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+
+        result = Replace.call(product: ticket, accesses: [ { event_date_id: @date.id, type: "venue" } ])
+
+        assert result.success?, result.error&.message
+        assert_equal "general_admission", ticket.product_accesses.sole.seating_mode
+        assert_not Catalog::SeatSectionProduct.exists?(mapping.id)
       end
 
       test "rejects invalid date that does not belong to event" do
