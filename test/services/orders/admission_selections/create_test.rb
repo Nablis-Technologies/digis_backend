@@ -23,6 +23,131 @@ module Orders
         )
       end
 
+      test "assigned checkout creates a seat hold for every admission slot" do
+        product, event_date, seat_ids = create_assigned_seated_ticket
+        assignments = seat_assignments(event_date, seat_ids)
+
+        result = call_selection(
+          items: [ { event_product_id: product.id, quantity: 2, answers: [], consents: [],
+                     seat_assignments: assignments } ],
+          key: "assigned-checkout-#{SecureRandom.hex(5)}"
+        )
+
+        assert_predicate result, :success?, error_detail(result)
+        item = result.value.order.order_items.sole
+        reservations = Catalog::EventSeatReservation.where(order_item: item).order(:package_unit_number,
+                                                                                   :admission_position)
+        assert_equal 4, reservations.count
+        assert_equal 2, reservations.where(package_unit_number: 1).count
+        assert_equal 2, reservations.where(package_unit_number: 2).count
+        assert_equal "held", reservations.first.status
+        assert Events::EventDateSeatMap.find_by!(event_date:).seat_inventory_frozen_at.present?
+      end
+
+      test "zero-total assigned checkout commits selected seat holds" do
+        product, event_date, seat_ids = create_assigned_seated_ticket(amount_minor: 0)
+
+        result = call_selection(
+          items: [ { event_product_id: product.id, quantity: 1, answers: [], consents: [],
+                     seat_assignments: seat_assignments(event_date, seat_ids, quantity: 1) } ],
+          key: "assigned-free-checkout-#{SecureRandom.hex(5)}"
+        )
+
+        assert_predicate result, :success?, error_detail(result)
+        order = result.value.order
+        item = order.order_items.sole
+        assert_equal "fulfilled", order.status
+        assert_equal %w[committed committed], Catalog::EventSeatReservation.where(order_item: item)
+          .order(:admission_position).pluck(:status)
+        assert_equal "committed", Catalog::VenueCapacityReservation.where(order_item_id: item.id).sole.status
+        assert_empty Orders::Payment.where(order:)
+      end
+
+      test "checkout expiration releases selected seat holds with the other inventory" do
+        product, event_date, seat_ids = create_assigned_seated_ticket
+        result = call_selection(
+          items: [ { event_product_id: product.id, quantity: 2, answers: [], consents: [],
+                     seat_assignments: seat_assignments(event_date, seat_ids) } ],
+          key: "assigned-expired-checkout-#{SecureRandom.hex(5)}"
+        )
+        assert_predicate result, :success?, error_detail(result)
+        order = result.value.order
+        item = order.order_items.sole
+
+        release = Orders::ReleaseCheckout.call(order:, at: order.expires_at + 1.second)
+
+        assert_predicate release, :success?, release.error&.message
+        assert_equal "expired", order.reload.status
+        assert_equal 4, Catalog::EventSeatReservation.where(order_item: item, status: "released").count
+        assert_equal 0, Catalog::VenueCapacityReservation.where(order_item_id: item.id).sole.event_date.reload.held_venue_count
+      end
+
+      test "mixed_ga_and_seated_dates_reserve_the_correct_pools" do
+        product, seated_date, ga_date, seat_id = create_mixed_mode_seated_ticket
+
+        result = call_selection(
+          items: [ { event_product_id: product.id, quantity: 1, answers: [], consents: [],
+                     seat_assignments: [ {
+                       event_date_id: seated_date.id,
+                       package_unit_number: 1,
+                       admission_position: 1,
+                       seat_id:
+                     } ] } ],
+          key: "mixed-mode-seat-checkout-#{SecureRandom.hex(5)}"
+        )
+
+        assert_predicate result, :success?, error_detail(result)
+        item = result.value.order.order_items.sole
+        assert_equal [ seated_date.id ], Catalog::EventSeatReservation.where(order_item_id: item.id).pluck(:event_date_id)
+        assert_equal [ seated_date.id, ga_date.id ].sort,
+          Catalog::VenueCapacityReservation.where(order_item_id: item.id).pluck(:event_date_id).sort
+        assert Events::EventDateSeatMap.find_by!(event_date: seated_date).seat_inventory_frozen_at.present?
+        assert_nil Events::EventDateSeatMap.find_by(event_date: ga_date)
+      end
+
+      test "assigned_line_requires_one_seat_per_slot_and_date" do
+        product, _event_date, = create_assigned_seated_ticket
+        registrations_before = Ticketing::Registration.count
+
+        result = call_selection(
+          items: [ { event_product_id: product.id, quantity: 2, answers: [], consents: [], seat_assignments: [] } ],
+          key: "assigned-checkout-missing-seats-#{SecureRandom.hex(5)}"
+        )
+
+        assert_predicate result, :failure?
+        assert_equal "seat_selection_required", result.error.code
+        assert_equal registrations_before, Ticketing::Registration.count
+        assert_empty Orders::Order.where(event: @event, buyer_user: @buyer)
+      end
+
+      test "selection_replay_returns_same_holds_and_changed_seat_selection_conflicts_on_same_key" do
+        product, event_date, seat_ids = create_assigned_seated_ticket
+        assignments = seat_assignments(event_date, seat_ids)
+        key = "assigned-checkout-replay-#{SecureRandom.hex(5)}"
+        first = call_selection(
+          items: [ { event_product_id: product.id, quantity: 2, answers: [], consents: [],
+                     seat_assignments: assignments } ], key:
+        )
+        replay = call_selection(
+          items: [ { event_product_id: product.id, quantity: 2, answers: [], consents: [],
+                     seat_assignments: assignments } ], key:
+        )
+        changed = assignments.deep_dup
+        changed[0][:seat_id], changed[1][:seat_id] = changed[1][:seat_id], changed[0][:seat_id]
+        conflict = call_selection(
+          items: [ { event_product_id: product.id, quantity: 2, answers: [], consents: [],
+                     seat_assignments: changed } ], key:
+        )
+
+        assert_predicate first, :success?, error_detail(first)
+        assert_predicate replay, :success?, error_detail(replay)
+        assert_equal first.value.order.id, replay.value.order.id
+        assert_equal 4, Catalog::EventSeatReservation.count
+        assert_predicate conflict, :failure?
+        assert_equal "idempotency_conflict", conflict.error.code
+        assert_equal 4, Catalog::EventSeatReservation.count
+      end
+
       test "creates one pending order for a mixed free and paid ticket selection" do
         free_product = create_ticket_product(name: "Free GA", etb_minor: 0)
         paid_product = create_ticket_product(name: "Paid VIP", etb_minor: 1_500)
@@ -1397,6 +1522,92 @@ module Orders
 
       private
 
+      def create_assigned_seated_ticket(amount_minor: 1_000)
+        date = @event.event_dates.create!(
+          starts_at: @quoted_at + 2.days, ends_at: @quoted_at + 2.days + 2.hours,
+          status: "scheduled", venue: events_venues(:main_hall)
+        )
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: events_venues(:main_hall),
+          version: Events::VenueSeatMapRevision.where(venue: events_venues(:main_hall)).maximum(:version).to_i + 1,
+          status: "published", published_at: @quoted_at,
+          geometry: {
+            "shapes" => [],
+            "sections" => [ { "key" => "main", "label" => "Main" } ],
+            "seats" => 4.times.map do |index|
+              { "key" => "seat-#{index + 1}", "section_key" => "main", "row" => "A", "label" => (index + 1).to_s,
+                "x" => 100 + index, "y" => 100 }
+            end
+          }
+        )
+        map = Events::EventDateSeatMap.replace_snapshot!(event_date: date, revision:)
+        product = Catalog::Products::CreateDraft.call(
+          event: @event, actor: @actor,
+          product_attributes: { name: "Assigned multi-seat #{SecureRandom.hex(3)}", type: "ticket",
+                                sales_start_at: @quoted_at - 1.hour, sales_end_at: @quoted_at + 1.day },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 2 },
+          price_attributes: { type: "base", currency: "ETB", amount_minor:, active_from: @quoted_at - 1.hour },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        access = product.product_accesses.create!(event_date: date, type: "venue", seating_mode: "assigned_seating")
+        Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+        activation = Catalog::Products::Activate.call(product:, actor: @actor)
+        assert_predicate activation, :success?, activation.error&.message
+        [ activation.value, date, map.event_seats.order(:seat_key).pluck(:id) ]
+      end
+
+      def seat_assignments(date, seat_ids, quantity: 2, admissions_per_unit: 2)
+        seat_ids.first(quantity * admissions_per_unit).each_with_index.map do |seat_id, index|
+          {
+            event_date_id: date.id,
+            package_unit_number: index / admissions_per_unit + 1,
+            admission_position: index % admissions_per_unit + 1,
+            seat_id:
+          }
+        end
+      end
+
+      def create_mixed_mode_seated_ticket
+        seated_date = @event.event_dates.create!(
+          starts_at: @quoted_at + 2.days, ends_at: @quoted_at + 2.days + 2.hours,
+          status: "scheduled", venue: events_venues(:main_hall)
+        )
+        ga_date = @event.event_dates.create!(
+          starts_at: @quoted_at + 3.days, ends_at: @quoted_at + 3.days + 2.hours,
+          status: "scheduled", venue: events_venues(:main_hall)
+        )
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: events_venues(:main_hall),
+          version: Events::VenueSeatMapRevision.where(venue: events_venues(:main_hall)).maximum(:version).to_i + 1,
+          status: "published", published_at: @quoted_at,
+          geometry: {
+            "shapes" => [], "sections" => [ { "key" => "main", "label" => "Main" } ],
+            "seats" => [ { "key" => "seat-one", "section_key" => "main", "row" => "A", "label" => "1",
+                           "x" => 100, "y" => 100 } ]
+          }
+        )
+        map = Events::EventDateSeatMap.replace_snapshot!(event_date: seated_date, revision:)
+        product = Catalog::Products::CreateDraft.call(
+          event: @event, actor: @actor,
+          product_attributes: { name: "Mixed date mode #{SecureRandom.hex(3)}", type: "ticket",
+                                schedule_change_refund_policy: "full_only",
+                                sales_start_at: @quoted_at - 1.hour, sales_end_at: @quoted_at + 4.days },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 1 },
+          price_attributes: { type: "base", currency: "ETB", amount_minor: 1_000, active_from: @quoted_at - 1.hour },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        assigned_access = product.product_accesses.create!(
+          event_date: seated_date, type: "venue", seating_mode: "assigned_seating"
+        )
+        product.product_accesses.create!(event_date: ga_date, type: "venue", seating_mode: "general_admission")
+        Catalog::SeatSectionProduct.create!(product_access: assigned_access, section_key: "main")
+        activated = Catalog::Products::Activate.call(product:, actor: @actor)
+        assert_predicate activated, :success?, activated.error&.message
+        [ activated.value, seated_date, ga_date, map.event_seats.sole.id ]
+      end
+
       def call_selection(items:, key:, currency: "ETB", promotion_code: nil)
         assert defined?(Orders::AdmissionSelections::Create),
           "expected the admission-selection command (this assertion is the initial RED state)"
@@ -1432,7 +1643,8 @@ module Orders
           consents: [],
           audience_proof: {},
           gift: nil,
-          line_id: nil
+          line_id: nil,
+          seat_assignments: []
         )
       end
 
@@ -1489,7 +1701,8 @@ module Orders
           consents: [],
           audience_proof: {},
           gift: nil,
-          line_id: nil
+          line_id: nil,
+          seat_assignments: []
         )
       end
 

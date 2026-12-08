@@ -6,6 +6,6 @@ module Orders
   AdmissionSelectionContext = Data.define(
     :event, :buyer, :actor, :items, :charge_currency, :promotion, :promotion_code,
     :guest, :phone, :phone_confirmation, :guest_otp_verified, :email, :full_name,
-    :quoted_at, :idempotency_key
+    :quoted_at, :idempotency_key, :sales_channel, :initiated_by, :staff_attested
   )
 end

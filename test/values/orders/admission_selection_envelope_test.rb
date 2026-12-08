@@ -46,6 +46,43 @@ module Orders
       assert_raises(FrozenError) { item.event_date_ids << "changed" }
     end
 
+    test "normalizes immutable seat assignments with date and admission-slot coordinates" do
+      assignment = {
+        event_date_id: "018d0000-0000-7000-8000-000000000001",
+        package_unit_number: 2,
+        admission_position: 1,
+        seat_id: "018d0000-0000-7000-8000-000000000002"
+      }
+      item = Orders::AdmissionSelectionEnvelope.new(items: [ {
+        event_product_id: "ticket-1", quantity: 2, seat_assignments: [ assignment ]
+      } ]).items.sole
+
+      assert_equal [ 2, 1 ], [ item.seat_assignments.sole.package_unit_number,
+                               item.seat_assignments.sole.admission_position ]
+      assert_equal assignment[:event_date_id], item.seat_assignments.sole.event_date_id
+      assert_equal assignment[:seat_id], item.seat_assignments.sole.seat_id
+      assert_raises(FrozenError) { item.seat_assignments.sole.seat_id << "changed" }
+    end
+
+    test "rejects seat assignments with unknown or invalid coordinates" do
+      valid = {
+        event_date_id: "018d0000-0000-7000-8000-000000000001",
+        package_unit_number: 1,
+        admission_position: 1,
+        seat_id: "018d0000-0000-7000-8000-000000000002"
+      }
+      invalid = [ valid.merge(qr_token: "forged"), valid.merge(package_unit_number: 0),
+                  valid.merge(seat_id: "not-a-uuid") ]
+
+      invalid.each do |assignment|
+        assert_raises(Orders::AdmissionSelectionEnvelope::InvalidInput) do
+          Orders::AdmissionSelectionEnvelope.new(items: [ {
+            event_product_id: "ticket-1", quantity: 1, seat_assignments: [ assignment ]
+          } ])
+        end
+      end
+    end
+
     test "retains internal invitation alias only for non-public command input" do
       raw_item = {
         event_product_id: "product-1",
