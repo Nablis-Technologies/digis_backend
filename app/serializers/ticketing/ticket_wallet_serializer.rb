@@ -96,7 +96,14 @@ module Ticketing
 
     def admission_slots
       object.admission_slots.sort_by(&:position).map do |slot|
-        { id: slot.id, position: slot.position, assignment_status: slot.assignment_status }
+        {
+          id: slot.id,
+          position: slot.position,
+          assignment_status: slot.assignment_status,
+          seat_assignments: slot.seat_assignments.select(&:assigned?).sort_by(&:event_date_id).map do |assignment|
+            seat_assignment_projection(assignment)
+          end
+        }
       end
     end
 
@@ -132,6 +139,19 @@ module Ticketing
     end
 
     private
+
+    def seat_assignment_projection(assignment)
+      seat = assignment.event_seat
+      date = assignment.event_date
+      {
+        event_date_id: date.id,
+        event_date_name: date.name,
+        starts_at: date.starts_at,
+        section_key: seat.section_key,
+        row: seat.row_label,
+        seat_label: seat.seat_label
+      }
+    end
 
     def registration_answer_cutoff(registration)
       cutoffs = instance_options[:correction_window_cutoffs]

@@ -40,7 +40,8 @@ module Orders
         old_order:,
         buyer: current_user,
         quote: result.value,
-        idempotency_key:
+        idempotency_key:,
+        seat_assignments_by_line_key:
       )
       render_service_result(
         result,
@@ -53,6 +54,13 @@ module Orders
 
     def order_params
       params.require(:order).permit(:quote_token)
+    end
+
+    def seat_assignments_by_line_key
+      raw = params.require(:order)[:seat_assignments_by_line_key]
+      return {} if raw.nil?
+
+      raw.respond_to?(:to_unsafe_h) ? raw.to_unsafe_h : raw
     end
   end
 end

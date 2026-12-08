@@ -23,7 +23,7 @@ module Catalog
         data: products,
         serializer_options: {
           serializer: Catalog::Public::EventProductSerializer,
-          at:, availability:
+          at:, availability:, event_slug: event.slug
         }
       )
     end
