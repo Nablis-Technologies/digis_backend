@@ -56,6 +56,10 @@ module Orders
              class_name: "Orders::Payment",
              inverse_of: :order,
              dependent: :restrict_with_exception
+    has_one :manual_tender,
+            class_name: "Orders::ManualTender",
+            inverse_of: :order,
+            dependent: :restrict_with_exception
     has_many :finance_ledger_entries,
              class_name: "Finance::LedgerEntry",
              dependent: :restrict_with_exception,

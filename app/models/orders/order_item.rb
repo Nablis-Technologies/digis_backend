@@ -30,6 +30,10 @@ module Orders
              class_name: "Orders::OrderAdjustment",
              inverse_of: :order_item,
              dependent: :restrict_with_exception
+    has_many :event_seat_reservations,
+             class_name: "Catalog::EventSeatReservation",
+             inverse_of: :order_item,
+             dependent: :restrict_with_exception
     has_many :refund_items,
              class_name: "Orders::RefundItem",
              inverse_of: :order_item,
