@@ -9,7 +9,7 @@ module Catalog
                  :allow_custom_price, :sales_start_at, :sales_end_at,
                  :min_per_order, :max_per_order,
                  :schedule_change_refund_policy, :sort_order, :price_options, :available,
-                 :covered_event_date_ids
+                 :covered_event_date_ids, :venue_accesses
       attribute :requires_ticket
 
       belongs_to :ticket_type, serializer: Catalog::Public::TicketTypeSerializer, optional: true
@@ -33,6 +33,14 @@ module Catalog
         return unless object.ticket?
 
         object.product_accesses.map(&:event_date_id).compact.uniq.sort
+      end
+
+      def venue_accesses
+        object.product_accesses.to_a.select(&:venue?).sort_by(&:event_date_id).map do |access|
+          Catalog::Public::ProductAccessSerializer.new(
+            access, event_slug: instance_options.fetch(:event_slug)
+          ).attributes
+        end
       end
 
       private
