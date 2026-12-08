@@ -1,0 +1,19 @@
+en:
+  box_office:
+    permissions:
+      sale_accept: "Accept in-person event ticket sales"
+    sales:
+      success:
+        created: "Walk-up sale created"
+      errors:
+        sale_invalid: "The walk-up sale request is invalid"
+        box_office_sale_unauthorized: "You are not authorized to accept sales for this event"
+        attendee_phone_required: "Enter the attendee's Ethiopian mobile number"
+        sale_items_required: "Select at least one event product"
+        sale_tender_invalid: "Choose a valid payment method and tender amount"
+        cash_tender_not_required: "A free admission does not require a cash tender"
+        cash_underpayment: "The amount tendered is less than the sale total"
+        sale_not_checkoutable: "This admission requires online follow-up and cannot be completed as a walk-up sale"
+        idempotency_conflict: "This sale key was already used for a different request"
+        invalid_idempotency_key: "The sale retry key is invalid"
+        event_not_found: "The event could not be found"

@@ -1,0 +1,5 @@
+en:
+  ticketing:
+    registrations:
+      errors:
+        staff_attestation_forbidden: "You are not authorized to attest this attendee's identity"
