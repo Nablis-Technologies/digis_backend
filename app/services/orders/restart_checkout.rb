@@ -9,11 +9,12 @@ module Orders
     ROLLING_WINDOW = 1.hour
     ACTIVE_PAYMENT_STATUSES = %w[created processing].freeze
 
-    def initialize(old_order:, buyer:, quote:, idempotency_key:, at: nil)
+    def initialize(old_order:, buyer:, quote:, idempotency_key:, at: nil, seat_assignments_by_line_key: {})
       @old_order = old_order
       @buyer = buyer
       @quote = quote
       @raw_idempotency_key = idempotency_key
+      @seat_assignments_by_line_key = normalize_seat_assignments(seat_assignments_by_line_key)
       @now = (at || Time.current).to_time.utc.change(usec: 0)
     rescue NoMethodError, ArgumentError => error
       @initialization_error = error
@@ -43,6 +44,7 @@ module Orders
           buyer:,
           idempotency_key: raw_idempotency_key,
           replaces_order: source,
+          seat_assignments_by_line_key: seat_assignments_by_line_key,
           at: now
         )
         abort_with(replacement.error) if replacement.failure?
@@ -61,7 +63,20 @@ module Orders
     private
 
     attr_reader :old_order, :buyer, :quote, :raw_idempotency_key, :now,
-                :idempotency_key_digest
+                :idempotency_key_digest, :seat_assignments_by_line_key
+
+    def normalize_seat_assignments(value)
+      value.to_h.transform_keys(&:to_s).each_with_object({}) do |(line_key, assignments), normalized|
+        raise ArgumentError unless assignments.is_a?(Array)
+
+        normalized[line_key] = assignments.map do |assignment|
+          attributes = assignment.respond_to?(:to_h) ? assignment.to_h.symbolize_keys : nil
+          raise ArgumentError unless attributes
+
+          attributes.slice(:event_date_id, :package_unit_number, :admission_position, :seat_id)
+        end
+      end
+    end
 
     def prepare_idempotency!
       @idempotency_key_digest = Core::IdempotencyKey.new(raw_idempotency_key).digest
@@ -70,9 +85,18 @@ module Orders
     def replay_or_conflict!(source)
       existing = Orders::Order.lock.find_by(idempotency_key_digest:)
       return unless existing
-      return success(existing) if existing.replaces_order_id == source.id
 
-      abort_with(restart_error(:idempotency_conflict, code: "idempotency_conflict", status: :conflict))
+      replay = Orders::CreateCheckout.call(
+        quote:,
+        event: source.event,
+        buyer:,
+        idempotency_key: raw_idempotency_key,
+        replaces_order: source,
+        seat_assignments_by_line_key:
+      )
+      abort_with(replay.error) if replay.failure?
+
+      replay
     end
 
     def validate_source!(source)
@@ -104,7 +128,8 @@ module Orders
 
     def release_inventory!(item)
       return unless Catalog::InventoryReservation.by_group(item.id).exists? ||
-        Catalog::VenueCapacityReservation.by_group(item.id).exists?
+        Catalog::VenueCapacityReservation.by_group(item.id).exists? ||
+        Catalog::EventSeatReservation.by_group(item.id).exists?
 
       result = Catalog::Inventory::Release.call(reservation_group_id: item.id)
       abort_with(restart_error(:checkout_restart_release_failed, code: "checkout_restart_release_failed")) if result.failure?
