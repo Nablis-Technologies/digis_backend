@@ -48,7 +48,7 @@ module Ticketing
         :revocation,
         :ticket_suspensions,
         :admission_slots,
-        current_acquisition_order_item: { order: :payments },
+        current_acquisition_order_item: { order: [ :payments, :manual_tender ] },
         event_product: [ :ticket_type, { product_accesses: :event_date } ]
       ).find(@ticket.id)
     end
@@ -93,13 +93,16 @@ module Ticketing
 
     def create_refund(ticket)
       item = ticket.current_acquisition_order_item
+      manual_tender = item.order.manual_tender
       payment = item.order.payments
         .select { |candidate| candidate.status == "succeeded" && candidate.accepted_at.present? }
         .max_by(&:attempt_number)
-      return failure(package_error(:payment_not_found, :conflict)) unless payment
+      return failure(package_error(:payment_not_found, :conflict)) unless payment || manual_tender&.status == "accepted"
+      return failure(package_error(:package_refund_invalid, :conflict)) if payment && manual_tender
 
       result = Orders::CreateItemRefund.call(
-        payment:,
+        payment: payment,
+        manual_tender: manual_tender,
         order_item: item,
         ticket:,
         quantity: 1,
@@ -112,6 +115,9 @@ module Ticketing
     end
 
     def finalize_refund
+      source_ids = Orders::Refund.where(id: @refund.id).pick(:payment_id, :manual_tender_id)
+      raise ActiveRecord::RecordNotFound unless source_ids
+      manual_tender = Orders::ManualTender.lock.find(source_ids.last) if source_ids.last
       refund = Orders::Refund.includes(:event_cancellation, refund_items: :ticket).lock.find(@refund.id)
       return success(refund) if refund.refund_items.empty?
       return failure(package_error(:package_refund_not_succeeded, :conflict)) unless refund.succeeded?
@@ -144,8 +150,12 @@ module Ticketing
           outcome = failure(package_error(:package_refund_invalid))
           next
         end
-        Orders::Payment.lock.find(refund.payment_id)
-        Orders::Refund.where(payment_id: refund.payment_id).lock.load
+        if manual_tender
+          Orders::Refund.where(manual_tender_id: manual_tender.id).lock.load
+        else
+          Orders::Payment.lock.find(refund.payment_id)
+          Orders::Refund.where(payment_id: refund.payment_id).lock.load
+        end
 
         credentials = generation.credentials.to_a
         revoked = Ticketing::Revocations::PublishGeneration.call(
@@ -237,9 +247,14 @@ module Ticketing
     end
 
     def paid_ticket?(ticket)
-      Ticketing::Ticket::PAID_ACQUISITION_TYPES.include?(ticket.current_acquisition_type) &&
-        ticket.current_acquisition_product_value_minor.to_i.positive? &&
-        ticket.current_acquisition_order_item.present?
+      return false unless Ticketing::Ticket::PAID_ACQUISITION_TYPES.include?(ticket.current_acquisition_type) &&
+        ticket.current_acquisition_product_value_minor.to_i.positive?
+
+      item = ticket.current_acquisition_order_item
+      return false unless item
+      return true if item.order.manual_tender&.status == "accepted"
+
+      item.order.payments.any? { |payment| payment.status == "succeeded" && payment.accepted_at.present? }
     end
 
     def used_package?(ticket)

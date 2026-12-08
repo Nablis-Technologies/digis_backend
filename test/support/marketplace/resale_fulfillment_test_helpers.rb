@@ -8,8 +8,8 @@ module Marketplace
     include ResaleReservationTestHelpers
     include Finance::LedgerTestHelpers
 
-    def setup_resale_fulfillment_context
-      setup_resale_reservation_context
+    def setup_resale_fulfillment_context(assigned_seating: false, primary_sales_channel: "online")
+      setup_resale_reservation_context(assigned_seating:, primary_sales_channel:)
       reservation = ReserveListing.call(
         listing: @listing,
         buyer: @buyer,
