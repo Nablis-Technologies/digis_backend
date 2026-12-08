@@ -13,7 +13,9 @@ module Catalog
 
       def call
         ActiveRecord::Base.transaction do
+          Catalog::ProductSeatingLock.acquire!(product_ids: [ @product.id ])
           @product.lock!
+          lock_seat_inventory!
 
           return success(@product) if @product.status == "active"
           return failure_i18n("catalog.event_product.errors.retired_cannot_reactivate") if @product.status == "retired"
@@ -21,6 +23,7 @@ module Catalog
           validate_inventory_configuration!
           validate_price_exists!
           validate_ticket_accesses!
+          validate_assigned_seating!
           validate_zone_mappings!
           validate_allocations!
 
@@ -71,6 +74,34 @@ module Catalog
         return if @product.product_accesses.exists?
 
         raise Core::Error, I18n.t("catalog.event_product.errors.ticket_access_required")
+      end
+
+      def validate_assigned_seating!
+        accesses = @product.product_accesses
+          .where(type: "venue", seating_mode: "assigned_seating")
+          .includes(:event_date, :seat_section_products)
+          .to_a
+        return if accesses.empty?
+
+        accesses.each do |access|
+          if access.seat_section_products.empty?
+            raise Core::Error, I18n.t("catalog.event_product.errors.assigned_seating_sections_required")
+          end
+          mappings = Catalog::SeatSectionProduct.joins(:product_access)
+            .where(catalog_product_accesses: { event_date_id: access.event_date_id })
+            .includes(product_access: :event_product)
+            .to_a
+          result = Catalog::SeatSectionEligibility.call(event_date: access.event_date, mappings:)
+          next if result.success?
+
+          raise Core::Error, result.error.message
+        end
+      end
+
+      def lock_seat_inventory!
+        date_ids = Catalog::ProductAccess.where(event_product_id: @product.id, type: "venue")
+          .order(:event_date_id).pluck(:event_date_id)
+        Events::EventDateSeatMap.lock_inventory!(date_ids) if date_ids.any?
       end
 
       # When zones are enabled for an event date + access type, every

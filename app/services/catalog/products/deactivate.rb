@@ -12,10 +12,13 @@ module Catalog
 
       def call
         ActiveRecord::Base.transaction do
+          Catalog::ProductSeatingLock.acquire!(product_ids: [ @product.id ])
           @product.lock!
+          lock_seat_inventory!
           return success(@product) if @product.status == "retired"
           return failure_i18n("catalog.event_product.errors.active_required_for_retirement") unless @product.status == "active"
 
+          disable_assigned_seating!
           @product.status = "retired"
           @product.save!
           record_audit!
@@ -30,6 +33,22 @@ module Catalog
       end
 
       private
+
+      def lock_seat_inventory!
+        date_ids = Catalog::ProductAccess.where(event_product_id: @product.id, type: "venue")
+          .order(:event_date_id).pluck(:event_date_id)
+        Events::EventDateSeatMap.lock_inventory!(date_ids) if date_ids.any?
+      end
+
+      def disable_assigned_seating!
+        access_ids = Catalog::ProductAccess.where(
+          event_product_id: @product.id, type: "venue", seating_mode: "assigned_seating"
+        ).order(:event_date_id).pluck(:id)
+        return if access_ids.empty?
+
+        Catalog::ProductAccess.where(id: access_ids).update_all(seating_mode: "general_admission", updated_at: Time.current)
+        Catalog::SeatSectionProduct.where(product_access_id: access_ids).delete_all
+      end
 
       def record_audit!
         Core::Audit::Record.call(
