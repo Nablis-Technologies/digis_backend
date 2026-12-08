@@ -12,13 +12,18 @@ module Catalog
 
       def call
         ActiveRecord::Base.transaction do
-          group = ReservationGroupLock.acquire!(@reservation_group_id)
+          event_date_ids = SeatReservationLock.acquire!(@reservation_group_id)
+          group = ReservationGroupLock.acquire!(@reservation_group_id, event_date_ids:)
           reservations = group.reservations
-          return group_not_found if reservations.empty?
-          return success(reservations) if reservations.all?(&:released?)
-          return success(reservations) if reservations.all? { |reservation| reservation.released? || reservation.expired? }
+          seat_reservations = Catalog::EventSeatReservation.by_group(@reservation_group_id)
+            .order(:event_date_id, :event_seat_id).lock.to_a
+          return group_not_found if reservations.empty? && seat_reservations.empty?
+          return success(reservations) if reservations.all? { |reservation| reservation.released? || reservation.expired? } &&
+            seat_reservations.all? { |reservation| reservation.released? || reservation.expired? }
 
-          validate_all_active!(reservations)
+          validate_all_active!(reservations) if reservations.any?(&:active?)
+          seat_result = ReleaseSeats.call(reservation_group_id: @reservation_group_id)
+          return failure(seat_result.error) if seat_result.failure?
           inventory_quantities = inventory_quantities(group.inventory_reservations)
           venue_quantities = venue_quantities(group.venue_reservations)
           group.validate_held_counters!(inventory_quantities, venue_quantities)
