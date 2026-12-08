@@ -128,6 +128,36 @@
       "type": "string"
     },
     {
+      "key": "eventDateId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "attendeePhone",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "cashReceiptReference",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "boxOfficeSaleIdempotencyKey",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "boxOfficeChapaSaleIdempotencyKey",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "manualCashRefundResolutionIdempotencyKey",
+      "value": "",
+      "type": "string"
+    },
+    {
       "key": "addOnReportType",
       "value": "merchandise",
       "type": "string"
@@ -1538,7 +1568,7 @@
                 { "key": "order_direction", "value": "desc", "disabled": true }
               ]
             },
-            "description": "List the authenticated user's owned tickets. The wallet includes event/product/date/venue context, purchased non-ticket add-ons, a server-calculated resale_price_cap_minor when eligible, and safe pending_transfer metadata (id/status/expiry only). Only when the current user is the registration respondent, registration_answers contains registration_id, the authenticated answer-set URL, and answers_editable_until; answer values remain on GET /registrations/:id/answers. Answer context is omitted for transferred tickets owned by non-respondents. Acquisition basis, payment, provider, holder, scanner, transfer bearer token/digest, recipient contact, answer values, and old-generation fields are never returned. Only the current active credential's static QR and PNR/lookup code are exposed.",
+            "description": "List the authenticated user's owned tickets. The wallet includes event/product/date/venue context, purchased non-ticket add-ons, safe pending_transfer metadata (id/status/expiry only), and per-slot seat_assignments with event date, section key, row, and seat label when assigned seating applies. Only when the current user is the registration respondent, registration_answers contains registration_id, the authenticated answer-set URL, and answers_editable_until; answer values remain on GET /registrations/:id/answers. Answer context is omitted for transferred tickets owned by non-respondents. Acquisition basis, payment, provider, holder, scanner, transfer bearer token/digest, recipient contact, answer values, and old-generation fields are never returned. Only the current active credential's static QR and PNR/lookup code are exposed.",
             "auth": {
               "type": "bearer",
               "bearer": [ { "key": "token", "value": "{{accessToken}}", "type": "string" } ]
@@ -1546,13 +1576,13 @@
           },
           "response": [
             {
-              "name": "Wallet response (static credential example)",
+              "name": "Wallet response with optional seat projection",
               "status": "OK",
               "code": 200,
               "_postman_previewlanguage": "json",
               "header": [ { "key": "Content-Type", "value": "application/json" } ],
               "cookie": [],
-              "body": "{\"success\":true,\"data\":[{\"id\":\"ticket_01HXExample\",\"status\":\"active\",\"unit_number\":1,\"registration_answers\":{\"registration_id\":\"registration_01HXExample\",\"url\":\"/registrations/registration_01HXExample/answers\",\"answers_editable_until\":\"2026-10-30T12:00:00Z\"},\"event\":{\"id\":\"evt_01HXExample\",\"slug\":\"summer-music-festival\",\"title\":\"Summer Music Festival\",\"timezone\":\"Africa/Addis_Ababa\",\"currency\":\"ETB\"},\"product\":{\"id\":\"product_01HXExample\",\"name\":\"General Admission\",\"type\":\"ticket\"},\"add_ons\":[],\"admission_slots\":[],\"pending_transfer\":null,\"credentials\":[{\"id\":\"credential_01HXExample\",\"status\":\"active\",\"lookup_code\":\"AB12CD34\",\"qr_token\":\"opaque-static-token-returned-to-owner\"}]}]}"
+              "body": "{\"success\":true,\"data\":[{\"id\":\"ticket_01HXExample\",\"status\":\"active\",\"unit_number\":1,\"registration_answers\":{\"registration_id\":\"registration_01HXExample\",\"url\":\"/registrations/registration_01HXExample/answers\",\"answers_editable_until\":\"2026-10-30T12:00:00Z\"},\"event\":{\"id\":\"evt_01HXExample\",\"slug\":\"summer-music-festival\",\"title\":\"Summer Music Festival\",\"timezone\":\"Africa/Addis_Ababa\",\"currency\":\"ETB\"},\"product\":{\"id\":\"product_01HXExample\",\"name\":\"Assigned Seating\",\"type\":\"ticket\"},\"add_ons\":[],\"admission_slots\":[{\"id\":\"slot_01HXExample\",\"position\":1,\"assignment_status\":\"unassigned\",\"seat_assignments\":[{\"event_date_id\":\"date_01HXExample\",\"event_date_name\":\"Friday Evening\",\"starts_at\":\"2026-10-30T18:00:00Z\",\"section_key\":\"main\",\"row\":\"A\",\"seat_label\":\"1\"}]}],\"pending_transfer\":null,\"credentials\":[{\"id\":\"credential_01HXExample\",\"status\":\"active\",\"lookup_code\":\"AB12CD34\",\"qr_token\":\"opaque-static-token-returned-to-owner\"}]}]}"
             },
             {
               "name": "Outgoing transfer pending acceptance",
@@ -2247,7 +2277,7 @@
                         "products"
                       ]
                     },
-                    "description": "List active public products for an event slug. Ticket products include covered_event_date_ids derived from access rules (non-ticket products return null), active currency-aware price_options, a boolean available projection, and the explicit requires_ticket boolean. Refund allocation weights are not coverage data. Draft and retired products, raw metadata, held/sold counters, and inventory internals are omitted; the order quote remains authoritative for final price and reservation.",
+                    "description": "List active public products for an event slug. Ticket products include covered_event_date_ids derived from access rules (non-ticket products return null), date-scoped venue_accesses with seating_mode and seat_map_url for assigned-seat offers, active currency-aware price_options, a boolean available projection, and the explicit requires_ticket boolean. Refund allocation weights are not coverage data. Draft and retired products, raw metadata, held/sold counters, and inventory internals are omitted; the order quote remains authoritative for final price and reservation.",
                     "auth": {
                       "type": "noauth"
                     }
@@ -2269,6 +2299,11 @@
                           "items.forEach(function (product) {",
                           "  pm.expect(product).to.have.property(\"covered_event_date_ids\");",
                           "  if (product.type === \"ticket\" && product.covered_event_date_ids !== null) pm.expect(product.covered_event_date_ids).to.be.an(\"array\");",
+                          "  pm.expect(product).to.have.property(\"venue_accesses\").that.is.an(\"array\");",
+                          "  product.venue_accesses.forEach(function (access) {",
+                          "    pm.expect(access).to.have.all.keys(\"event_date_id\", \"seating_mode\", \"seat_map_url\");",
+                          "    if (access.seating_mode === \"assigned_seating\") pm.expect(access.seat_map_url).to.be.a(\"string\");",
+                          "  });",
                           "  pm.expect(product).not.to.have.property(\"allocation_basis_points\");",
                           "});",
                           "if (first?.id) {",
@@ -2279,6 +2314,47 @@
                     }
                   ]
                 },
+            {
+              "name": "Assigned Seating",
+              "item": [
+                {
+                  "name": "Get Public Seat Map Summary",
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": {
+                      "raw": "{{baseUrl}}/public/events/{{eventSlug}}/event_dates/{{eventDateId}}/seating?event_product_id={{productId}}",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "public", "events", "{{eventSlug}}", "event_dates", "{{eventDateId}}", "seating" ],
+                      "query": [ { "key": "event_product_id", "value": "{{productId}}" } ]
+                    },
+                    "description": "Returns only the published map summary and sections eligible for this assigned-seat product/date. Layout shapes and seat availability are public; attendee identity, ticket credentials, and purchase data are never included.",
+                    "auth": { "type": "noauth" }
+                  },
+                  "response": []
+                },
+                {
+                  "name": "List Public Seats in Section",
+                  "request": {
+                    "method": "GET",
+                    "header": [],
+                    "url": {
+                      "raw": "{{baseUrl}}/public/events/{{eventSlug}}/event_dates/{{eventDateId}}/seating/sections/{{seatSectionKey}}/seats?event_product_id={{productId}}&limit=100",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "public", "events", "{{eventSlug}}", "event_dates", "{{eventDateId}}", "seating", "sections", "{{seatSectionKey}}", "seats" ],
+                      "query": [
+                        { "key": "event_product_id", "value": "{{productId}}" },
+                        { "key": "limit", "value": "100" },
+                        { "key": "cursor", "value": "{{seatCursor}}", "disabled": true }
+                      ]
+                    },
+                    "description": "Returns advisory seat states for one eligible section. Pages are stable and capped at 500 rows; pass next_cursor as cursor. Checkout must revalidate availability atomically when creating the hold.",
+                    "auth": { "type": "noauth" }
+                  },
+                  "response": []
+                }
+              ]
+            },
                 {
                   "name": "Ticket Eligibility",
                   "item": [
@@ -7077,6 +7153,147 @@
                         "{{eventDateId}}"
                       ],
                       "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}"
+                    },
+                    "response": []
+                  }
+                }
+              ]
+            },
+            {
+              "name": "Assigned Seating",
+              "item": [
+                {
+                  "name": "List Venue Seat Map Revisions",
+                  "request": {
+                    "description": "List published venue-map templates and drafts scoped to this event's venue. Drafts from other source events are hidden.",
+                    "header": [],
+                    "method": "GET",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/venue_seat_map_revisions?page=1&per_page=25",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "venue_seat_map_revisions" ],
+                      "query": [ { "key": "page", "value": "1" }, { "key": "per_page", "value": "25" } ]
+                    },
+                    "response": []
+                  }
+                },
+                {
+                  "name": "Create Venue Seat Map Draft",
+                  "request": {
+                    "description": "Create an event-owned draft layout revision. Use stable section/seat keys, integer coordinates from 0 to 10000, and supported primitives only.",
+                    "header": [
+                      { "key": "Content-Type", "value": "application/json", "type": "text" },
+                      { "key": "Idempotency-Key", "value": "{{idempotencyKey}}", "type": "text" }
+                    ],
+                    "method": "POST",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/venue_seat_map_revisions",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "venue_seat_map_revisions" ]
+                    },
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"geometry\": {\n    \"shapes\": [],\n    \"sections\": [{ \"key\": \"main\", \"label\": \"Main\" }],\n    \"seats\": [{ \"key\": \"a1\", \"section_key\": \"main\", \"row\": \"A\", \"label\": \"1\", \"x\": 100, \"y\": 100 }]\n  }\n}",
+                      "options": { "raw": { "language": "json" } }
+                    },
+                    "response": []
+                  }
+                },
+                {
+                  "name": "Get Venue Seat Map Revision",
+                  "request": {
+                    "description": "Get a published revision or an event-owned draft for this venue.",
+                    "header": [],
+                    "method": "GET",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/venue_seat_map_revisions/{{seatMapRevisionId}}",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "venue_seat_map_revisions", "{{seatMapRevisionId}}" ]
+                    },
+                    "response": []
+                  }
+                },
+                {
+                  "name": "Update Venue Seat Map Draft",
+                  "request": {
+                    "description": "Replace the geometry of an event-owned draft. Published revisions are immutable.",
+                    "header": [
+                      { "key": "Content-Type", "value": "application/json", "type": "text" },
+                      { "key": "Idempotency-Key", "value": "{{idempotencyKey}}", "type": "text" }
+                    ],
+                    "method": "PATCH",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/venue_seat_map_revisions/{{seatMapRevisionId}}",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "venue_seat_map_revisions", "{{seatMapRevisionId}}" ]
+                    },
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"geometry\": {\n    \"shapes\": [],\n    \"sections\": [{ \"key\": \"main\", \"label\": \"Main\" }],\n    \"seats\": [{ \"key\": \"a1\", \"section_key\": \"main\", \"row\": \"A\", \"label\": \"1\", \"x\": 100, \"y\": 100 }]\n  }\n}",
+                      "options": { "raw": { "language": "json" } }
+                    },
+                    "response": []
+                  }
+                },
+                {
+                  "name": "Publish Venue Seat Map Revision",
+                  "request": {
+                    "description": "Validate and publish a venue layout. Published revisions are immutable and reusable on dates at the same venue.",
+                    "header": [
+                      { "key": "Content-Type", "value": "application/json", "type": "text" },
+                      { "key": "Idempotency-Key", "value": "{{idempotencyKey}}", "type": "text" }
+                    ],
+                    "method": "POST",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/venue_seat_map_revisions/{{seatMapRevisionId}}/publish",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "venue_seat_map_revisions", "{{seatMapRevisionId}}", "publish" ]
+                    },
+                    "body": { "mode": "raw", "raw": "{}", "options": { "raw": { "language": "json" } } },
+                    "response": []
+                  }
+                },
+                {
+                  "name": "Configure Event Date Seating",
+                  "request": {
+                    "description": "Full replacement of the event-date seating configuration. Include each non-retired ticket venue access once. Assigned seating requires a published map and at least one eligible section; GA uses an empty section_keys list. Configuration is frozen on first seat hold.",
+                    "header": [
+                      { "key": "Content-Type", "value": "application/json", "type": "text" },
+                      { "key": "Idempotency-Key", "value": "{{idempotencyKey}}", "type": "text" }
+                    ],
+                    "method": "PATCH",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/seating",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "seating" ]
+                    },
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"seating\": {\n    \"revision_id\": \"{{seatMapRevisionId}}\",\n    \"product_modes\": [{\n      \"product_access_id\": \"{{productAccessId}}\",\n      \"seating_mode\": \"assigned_seating\",\n      \"section_keys\": [\"main\"]\n    }]\n  }\n}",
+                      "options": { "raw": { "language": "json" } }
+                    },
+                    "response": []
+                  }
+                },
+                {
+                  "name": "Block or Reopen Seat",
+                  "request": {
+                    "description": "Block or reopen a seat before it is held or sold. The operation is authorized, audited, and idempotent; held or committed seats cannot be changed.",
+                    "header": [
+                      { "key": "Content-Type", "value": "application/json", "type": "text" },
+                      { "key": "Authorization", "value": "Bearer {{accessToken}}", "type": "text" },
+                      { "key": "Idempotency-Key", "value": "{{seatStatusIdempotencyKey}}", "type": "text" }
+                    ],
+                    "method": "PATCH",
+                    "url": {
+                      "raw": "{{baseUrl}}/events/{{eventId}}/event_dates/{{eventDateId}}/seats/{{seatId}}",
+                      "host": [ "{{baseUrl}}" ],
+                      "path": [ "events", "{{eventId}}", "event_dates", "{{eventDateId}}", "seats", "{{seatId}}" ]
+                    },
+                    "body": {
+                      "mode": "raw",
+                      "raw": "{\n  \"seat\": {\n    \"status\": \"blocked\",\n    \"reason\": \"Maintenance\"\n  }\n}",
+                      "options": { "raw": { "language": "json" } }
                     },
                     "response": []
                   }
@@ -13547,7 +13764,7 @@
                 ],
                 "body": {
                   "mode": "raw",
-                  "raw": "{\n  \"order\": {\n    \"quote_token\": \"{{quoteToken}}\"\n  }\n}",
+                  "raw": "{\n  \"order\": {\n    \"quote_token\": \"{{quoteToken}}\",\n    \"seat_assignments_by_line_key\": {\n      \"{{quoteLineKey}}\": [\n        {\n          \"event_date_id\": \"{{eventDateId}}\",\n          \"package_unit_number\": 1,\n          \"admission_position\": 1,\n          \"seat_id\": \"{{eventSeatId}}\"\n        }\n      ]\n    }\n  }\n}",
                   "options": {
                     "raw": {
                       "language": "json"
@@ -13931,7 +14148,7 @@
                     "restart"
                   ]
                 },
-                "description": "Releases the old checkout's holds and creates one linked replacement under the buyer/event restart limit. The request is idempotent and requires a fresh valid quote token.",
+                "description": "Releases the old checkout's holds and creates one linked replacement under the buyer/event restart limit. The request is idempotent and requires a fresh valid quote token. For assigned-seat products, send seat_assignments_by_line_key keyed by the quote line key; the seat selection is included in replay identity.",
                 "auth": {
                   "type": "bearer",
                   "bearer": [
@@ -17110,6 +17327,25 @@
           ]
         },
         {
+          "name": "Create Assigned-Seat Admission Selection",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{assignedSeatAdmissionIdempotencyKey}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"admission_selection\": {\n    \"charge_currency\": \"ETB\",\n    \"items\": [{\n      \"event_product_id\": \"{{assignedSeatProductId}}\",\n      \"quantity\": 1,\n      \"answers\": [],\n      \"consents\": [],\n      \"audience_proof\": {},\n      \"seat_assignments\": [{\n        \"event_date_id\": \"{{eventDateId}}\",\n        \"package_unit_number\": 1,\n        \"admission_position\": 1,\n        \"seat_id\": \"{{seatId}}\"\n      }]\n    }]\n  }\n}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/public/events/{{eventSlug}}/admission_selections",
+            "description": "For assigned-seat offers, submit one seat assignment per required admission slot and assigned event date. Seat IDs and date/slot coordinates must come from the public seat-map routes; availability is advisory and checkout reserves seats atomically. Omit seat_assignments for GA offers and for GA dates on mixed-mode products."
+          },
+          "response": []
+        },
+        {
           "name": "Create Ticket and Parking Add-on Selection",
           "request": {
             "method": "POST",
@@ -17386,6 +17622,72 @@
           "response": [
             { "name": "Gift redelivery queued", "status": "OK", "code": 200, "_postman_previewlanguage": "json", "header": [{ "key": "Cache-Control", "value": "no-store" }], "body": "{\n  \"success\": true,\n  \"data\": { \"id\": \"gift_01HX\", \"status\": \"ready\", \"delivery_status\": \"pending\", \"expires_at\": \"2026-10-08T18:00:00Z\" }\n}" }
           ]
+        }
+      ]
+    },
+    {
+      "name": "Box Office",
+      "item": [
+        {
+          "name": "Create Walk-up Cash Sale",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{boxOfficeSaleIdempotencyKey}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"sale\":{\"attendee_phone\":\"{{attendeePhone}}\",\"items\":[{\"event_product_id\":\"{{eventProductId}}\",\"quantity\":1,\"selected_event_date_id\":\"{{eventDateId}}\",\"answers\":[],\"consents\":[],\"seat_assignments\":[]}],\"tender\":{\"type\":\"cash\",\"tendered_minor\":1250,\"receipt_reference\":\"{{cashReceiptReference}}\"}}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/box_office/events/{{eventId}}/sales",
+            "description": "Event-scoped owner/admin/event-manager cashier action. The attendee phone resolves an existing account or an unverified shadow user; the server calculates the amount due and change. Exact retries reuse the same Idempotency-Key; changed phone, lines, seats, or tender conflict."
+          },
+          "response": [
+            { "name": "Cash sale accepted", "status": "Created", "code": 201, "_postman_previewlanguage": "json", "body": "{\"success\":true,\"data\":{\"order\":{\"id\":\"order_01HX\",\"status\":\"fulfilled\",\"sales_channel\":\"walk_up\",\"total_minor\":1000,\"currency\":\"ETB\"},\"payment\":null,\"manual_tender\":{\"status\":\"accepted\",\"amount_due_minor\":1000,\"received_minor\":1000,\"tendered_minor\":1250,\"change_minor\":250,\"currency\":\"ETB\"},\"replayed\":false}}" }
+          ]
+        },
+        {
+          "name": "Create Walk-up Chapa Sale",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{boxOfficeChapaSaleIdempotencyKey}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"sale\":{\"attendee_phone\":\"{{attendeePhone}}\",\"items\":[{\"event_product_id\":\"{{eventProductId}}\",\"quantity\":1,\"answers\":[],\"consents\":[]}],\"tender\":{\"type\":\"chapa\",\"payment_method\":\"telebirr\"}}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/box_office/events/{{eventId}}/sales",
+            "description": "Creates the same walk-up order and starts the existing Chapa payment-attempt workflow. A generated checkout URL is not payment success; only the verified provider callback fulfills the order."
+          },
+          "response": [
+            { "name": "Chapa checkout pending", "status": "Created", "code": 201, "_postman_previewlanguage": "json", "body": "{\"success\":true,\"data\":{\"order\":{\"id\":\"order_01HX\",\"status\":\"pending_payment\",\"sales_channel\":\"walk_up\",\"total_minor\":1000,\"currency\":\"ETB\"},\"payment\":{\"provider\":\"chapa\",\"payment_method\":\"telebirr\",\"status\":\"processing\",\"checkout_url\":\"https://checkout.chapa.global/test/payment/hosted/TEST123\"},\"manual_tender\":null,\"replayed\":false}}" }
+          ]
+        },
+        {
+          "name": "Resolve Manual Cash Refund",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Content-Type", "value": "application/json", "type": "text" },
+              { "key": "Authorization", "value": "Bearer {{accessToken}}", "type": "text" },
+              { "key": "Idempotency-Key", "value": "{{manualCashRefundResolutionIdempotencyKey}}", "type": "text" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"resolution\":{\"amount_minor\":1000,\"currency\":\"ETB\",\"reason\":\"Cash returned to original buyer\",\"evidence_reference\":\"CASH-RETURN-1234\"}}",
+              "options": { "raw": { "language": "json" } }
+            },
+            "url": "{{baseUrl}}/admin/orders/refunds/{{refundId}}/resolve_manual",
+            "description": "Finance-authorized attestation after cash is physically returned to the original payer. Amount and currency must exactly match the refund. This never calls Chapa; only successful resolution posts the refund ledger fact and allows ticket/seat revocation."
+          },
+          "response": []
         }
       ]
     }
