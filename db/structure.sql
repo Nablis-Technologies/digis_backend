@@ -565,6 +565,39 @@ $$;
 
 
 --
+-- Name: event_cancellation_manual_tender_integrity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.event_cancellation_manual_tender_integrity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  cancellation_event_id uuid;
+  tender_event_id uuid;
+  tender_status text;
+  accepted_at timestamptz;
+BEGIN
+  SELECT event_id INTO cancellation_event_id
+  FROM events_event_cancellations
+  WHERE id = NEW.event_cancellation_id;
+
+  SELECT orders.event_id, tenders.status, tenders.accepted_at
+    INTO tender_event_id, tender_status, accepted_at
+  FROM orders_manual_tenders AS tenders
+  JOIN orders_orders AS orders ON orders.id = tenders.order_id
+  WHERE tenders.id = NEW.manual_tender_id;
+
+  IF cancellation_event_id IS DISTINCT FROM tender_event_id OR
+     tender_status IS DISTINCT FROM 'accepted' OR accepted_at IS NULL THEN
+    RAISE EXCEPTION 'event_cancellation_manual_tender_scope' USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: event_cancellation_payment_integrity(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -716,6 +749,54 @@ BEGIN
        NEW.organization_id IS DISTINCT FROM original_organization_id OR
        NEW.event_id IS DISTINCT FROM original_event_id THEN
       RAISE EXCEPTION 'finance_ledger_reversal_scope' USING ERRCODE = '23514';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: finance_manual_tender_integrity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.finance_manual_tender_integrity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  tender_order_id uuid;
+  tender_event_id uuid;
+  tender_currency text;
+  tender_status text;
+  refund_tender_id uuid;
+BEGIN
+  IF NEW.manual_tender_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT tender.order_id, orders.event_id, orders.settlement_currency, tender.status
+    INTO tender_order_id, tender_event_id, tender_currency, tender_status
+  FROM orders_manual_tenders AS tender
+  JOIN orders_orders AS orders ON orders.id = tender.order_id
+  WHERE tender.id = NEW.manual_tender_id;
+
+  IF tender_order_id IS NULL OR tender_status IS DISTINCT FROM 'accepted' OR
+     NEW.order_id IS DISTINCT FROM tender_order_id OR
+     NEW.event_id IS DISTINCT FROM tender_event_id OR NEW.currency IS DISTINCT FROM tender_currency OR
+     NEW.payment_id IS NOT NULL THEN
+    RAISE EXCEPTION 'finance_ledger_manual_tender_scope' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.type = 'sale' AND NEW.refund_id IS NOT NULL THEN
+    RAISE EXCEPTION 'finance_ledger_manual_tender_sale_shape' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.refund_id IS NOT NULL THEN
+    SELECT manual_tender_id INTO refund_tender_id
+    FROM orders_refunds WHERE id = NEW.refund_id;
+    IF refund_tender_id IS DISTINCT FROM NEW.manual_tender_id THEN
+      RAISE EXCEPTION 'finance_ledger_manual_tender_refund_scope' USING ERRCODE = '23514';
     END IF;
   END IF;
 
@@ -1323,6 +1404,98 @@ $$;
 
 
 --
+-- Name: orders_manual_tender_immutable(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.orders_manual_tender_immutable() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'orders_manual_tender_immutable' USING ERRCODE = '40001';
+END;
+$$;
+
+
+--
+-- Name: orders_manual_tender_integrity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.orders_manual_tender_integrity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  order_channel text;
+  order_status text;
+  order_total bigint;
+  order_currency text;
+BEGIN
+  SELECT sales_channel, status, total_minor, charge_currency
+    INTO order_channel, order_status, order_total, order_currency
+  FROM orders_orders WHERE id = NEW.order_id;
+
+  IF order_channel IS DISTINCT FROM 'walk_up' OR order_status IS DISTINCT FROM 'pending_payment' OR
+     order_total IS DISTINCT FROM NEW.amount_due_minor OR order_currency IS DISTINCT FROM NEW.currency OR
+     EXISTS (SELECT 1 FROM orders_payments WHERE order_id = NEW.order_id) THEN
+    RAISE EXCEPTION 'orders_manual_tender_order_scope' USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: orders_manual_tender_refund_integrity(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.orders_manual_tender_refund_integrity() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  order_event_id uuid;
+  tender_status text;
+  tender_amount bigint;
+  tender_currency text;
+BEGIN
+  IF NEW.manual_tender_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
+  SELECT orders.event_id, tenders.status, tenders.amount_due_minor, tenders.currency
+    INTO order_event_id, tender_status, tender_amount, tender_currency
+  FROM orders_manual_tenders AS tenders
+  JOIN orders_orders AS orders ON orders.id = tenders.order_id
+  WHERE tenders.id = NEW.manual_tender_id;
+
+  IF NEW.type <> 'item_refund' OR tender_status IS DISTINCT FROM 'accepted' OR
+     NEW.payment_id IS NOT NULL OR NEW.currency IS DISTINCT FROM tender_currency OR
+     NEW.amount_minor > tender_amount THEN
+    RAISE EXCEPTION 'orders_manual_tender_refund_integrity' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.event_cancellation_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM events_event_cancellations AS cancellations
+    WHERE cancellations.id = NEW.event_cancellation_id
+      AND cancellations.event_id = order_event_id
+  ) THEN
+    RAISE EXCEPTION 'orders_refund_cancellation_event_scope' USING ERRCODE = '23514';
+  END IF;
+
+  IF NEW.status IN ('created', 'pending_funds', 'processing', 'manual_review', 'succeeded') AND
+     (SELECT COALESCE(SUM(amount_minor), 0)
+      FROM orders_refunds
+      WHERE manual_tender_id = NEW.manual_tender_id
+        AND status IN ('created', 'pending_funds', 'processing', 'manual_review', 'succeeded')
+        AND id IS DISTINCT FROM NEW.id) + NEW.amount_minor > tender_amount THEN
+    RAISE EXCEPTION 'orders_manual_tender_refunds_amount_exceeded' USING ERRCODE = '23514';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+
+--
 -- Name: orders_order_adjustment_evidence_valid(jsonb); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -1654,7 +1827,7 @@ $$;
 
 CREATE FUNCTION public.orders_refund_adjustment_allocation_integrity() RETURNS trigger
     LANGUAGE plpgsql
-    AS $$
+    AS $_$
 DECLARE
   refund_order_id uuid;
   adjustment_order_id uuid;
@@ -1665,8 +1838,21 @@ BEGIN
     INTO refund_order_id
   FROM orders_refund_items AS refund_items
   JOIN orders_refunds AS refunds ON refunds.id = refund_items.refund_id
-  JOIN orders_payments AS payments ON payments.id = refunds.payment_id
+  LEFT JOIN orders_payments AS payments ON payments.id = refunds.payment_id
   WHERE refund_items.id = NEW.refund_item_id;
+
+  IF refund_order_id IS NULL THEN
+    -- Manual tenders are introduced later in development. Dynamic SQL
+    -- keeps this original trigger migration valid before that source
+    -- table exists, while preserving the same order-scope check for cash.
+    EXECUTE 'SELECT tenders.order_id
+             FROM orders_refund_items AS refund_items
+             JOIN orders_refunds AS refunds ON refunds.id = refund_items.refund_id
+             JOIN orders_manual_tenders AS tenders ON tenders.id = refunds.manual_tender_id
+             WHERE refund_items.id = $1'
+      INTO refund_order_id
+      USING NEW.refund_item_id;
+  END IF;
 
   SELECT order_id, order_item_id, amount_minor
     INTO adjustment_order_id, adjustment_item_id, adjustment_amount
@@ -1699,7 +1885,7 @@ BEGIN
 
   RETURN NEW;
 END;
-$$;
+$_$;
 
 
 --
@@ -1716,6 +1902,12 @@ DECLARE
   payment_amount bigint;
   payment_currency text;
 BEGIN
+  -- Cash-tender item refunds are validated by the dedicated manual-tender
+  -- integrity trigger installed after the source table exists.
+  IF NEW.payment_id IS NULL THEN
+    RETURN NEW;
+  END IF;
+
   SELECT payments.status, payments.accepted_at, payments.billing_purchase_id,
          payments.amount_minor, payments.currency
     INTO payment_status, accepted_at, payment_billing_purchase_id, payment_amount, payment_currency
@@ -1787,7 +1979,7 @@ $$;
 
 CREATE FUNCTION public.orders_refund_item_integrity() RETURNS trigger
     LANGUAGE plpgsql
-    AS $$
+    AS $_$
 DECLARE
   refund_order_id uuid;
   refund_event_id uuid;
@@ -1805,9 +1997,22 @@ BEGIN
   SELECT payments.order_id, orders.event_id, refunds.type
     INTO refund_order_id, refund_event_id, refund_type
   FROM orders_refunds AS refunds
-  JOIN orders_payments AS payments ON payments.id = refunds.payment_id
-  JOIN orders_orders AS orders ON orders.id = payments.order_id
+  LEFT JOIN orders_payments AS payments ON payments.id = refunds.payment_id
+  LEFT JOIN orders_orders AS orders ON orders.id = payments.order_id
   WHERE refunds.id = NEW.refund_id;
+
+  IF refund_order_id IS NULL THEN
+    -- The manual-tender source table is created later in development.
+    -- Dynamic SQL keeps this original trigger migration runnable while
+    -- resolving cash refunds once that source exists.
+    EXECUTE 'SELECT tenders.order_id, orders.event_id, refunds.type
+             FROM orders_refunds AS refunds
+             JOIN orders_manual_tenders AS tenders ON tenders.id = refunds.manual_tender_id
+             JOIN orders_orders AS orders ON orders.id = tenders.order_id
+             WHERE refunds.id = $1'
+      INTO refund_order_id, refund_event_id, refund_type
+      USING NEW.refund_id;
+  END IF;
 
   SELECT order_id, event_product_id, type_snapshot
     INTO item_order_id, item_product_id, item_product_type
@@ -1875,7 +2080,7 @@ BEGIN
 
   RETURN NEW;
 END;
-$$;
+$_$;
 
 
 --
@@ -2038,6 +2243,140 @@ BEGIN
   IF TG_OP = 'DELETE' THEN
     RETURN OLD;
   END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: prevent_event_seat_topology_mutation(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.prevent_event_seat_topology_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  map_id uuid;
+  frozen_at timestamptz;
+BEGIN
+  IF TG_OP = 'UPDATE' THEN
+    IF ROW(NEW.id, NEW.event_date_seat_map_id, NEW.seat_key, NEW.section_key,
+           NEW.row_label, NEW.seat_label, NEW.x, NEW.y, NEW.features)
+       IS DISTINCT FROM
+       ROW(OLD.id, OLD.event_date_seat_map_id, OLD.seat_key, OLD.section_key,
+           OLD.row_label, OLD.seat_label, OLD.x, OLD.y, OLD.features) THEN
+      RAISE EXCEPTION 'persisted event seat identity and geometry are immutable';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  map_id := CASE WHEN TG_OP = 'DELETE' THEN OLD.event_date_seat_map_id ELSE NEW.event_date_seat_map_id END;
+  -- A shared row lock conflicts with the freeze update, even for direct SQL writes.
+  SELECT seat_inventory_frozen_at INTO frozen_at
+    FROM events_event_date_seat_maps WHERE id = map_id FOR SHARE;
+  IF frozen_at IS NOT NULL THEN
+    RAISE EXCEPTION 'frozen event seat topology is immutable';
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: prevent_frozen_event_date_seat_map_mutation(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.prevent_frozen_event_date_seat_map_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF OLD.seat_inventory_frozen_at IS NOT NULL THEN
+      RAISE EXCEPTION 'frozen event-date seat map is immutable';
+    END IF;
+    RETURN OLD;
+  END IF;
+
+  IF (OLD.seat_inventory_frozen_at IS NOT NULL AND
+      NEW.seat_inventory_frozen_at IS DISTINCT FROM OLD.seat_inventory_frozen_at) OR
+     (NEW.seat_inventory_frozen_at IS NOT NULL AND
+      ROW(NEW.id, NEW.event_date_id, NEW.venue_seat_map_revision_id, NEW.status)
+      IS DISTINCT FROM ROW(OLD.id, OLD.event_date_id, OLD.venue_seat_map_revision_id, OLD.status)) THEN
+    RAISE EXCEPTION 'frozen event-date seat map is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: prevent_published_venue_seat_map_revision_mutation(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.prevent_published_venue_seat_map_revision_mutation() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF OLD.status = 'published' THEN
+    RAISE EXCEPTION 'published venue seat map revisions are immutable';
+  END IF;
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+
+--
+-- Name: prevent_reserved_event_seat_status_change(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.prevent_reserved_event_seat_status_change() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF OLD.status IS DISTINCT FROM NEW.status AND EXISTS (
+    SELECT 1 FROM catalog_event_seat_reservations
+    WHERE event_seat_id = OLD.id AND status IN ('held', 'committed')
+  ) THEN
+    RAISE EXCEPTION 'event seat has an active hold or committed reservation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+
+--
+-- Name: protect_ticket_seat_assignment_history(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.protect_ticket_seat_assignment_history() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'ticket seat assignments are append-only';
+  END IF;
+
+  IF ROW(
+    NEW.admission_slot_id,
+    NEW.event_date_id,
+    NEW.event_seat_id,
+    NEW.event_seat_reservation_id,
+    NEW.assigned_at
+  ) IS DISTINCT FROM ROW(
+    OLD.admission_slot_id,
+    OLD.event_date_id,
+    OLD.event_seat_id,
+    OLD.event_seat_reservation_id,
+    OLD.assigned_at
+  ) THEN
+    RAISE EXCEPTION 'ticket seat assignment identity is immutable';
+  END IF;
+
+  IF OLD.status <> 'assigned' OR NEW.status <> 'released' OR NEW.released_at IS NULL THEN
+    RAISE EXCEPTION 'ticket seat assignment can only transition from assigned to released';
+  END IF;
+
   RETURN NEW;
 END;
 $$;
@@ -3800,6 +4139,34 @@ CREATE TABLE public.catalog_event_products (
 
 
 --
+-- Name: catalog_event_seat_reservations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.catalog_event_seat_reservations (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    reservation_group_id uuid NOT NULL,
+    order_item_id uuid NOT NULL,
+    event_date_id uuid NOT NULL,
+    event_seat_id uuid NOT NULL,
+    product_access_id uuid NOT NULL,
+    package_unit_number integer NOT NULL,
+    admission_position integer NOT NULL,
+    status character varying DEFAULT 'held'::character varying NOT NULL,
+    expires_at timestamp(6) with time zone NOT NULL,
+    committed_at timestamp(6) with time zone,
+    released_at timestamp(6) with time zone,
+    request_fingerprint character varying(64) NOT NULL,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT chk_event_seat_reservation_fingerprint CHECK (((request_fingerprint)::text ~ '^[0-9a-f]{64}$'::text)),
+    CONSTRAINT chk_event_seat_reservation_group_order_item CHECK ((reservation_group_id = order_item_id)),
+    CONSTRAINT chk_event_seat_reservation_slot_positive CHECK (((package_unit_number > 0) AND (admission_position > 0))),
+    CONSTRAINT chk_event_seat_reservation_status CHECK (((status)::text = ANY ((ARRAY['held'::character varying, 'committed'::character varying, 'released'::character varying, 'expired'::character varying])::text[]))),
+    CONSTRAINT chk_event_seat_reservation_status_timestamps CHECK (((((status)::text = 'held'::text) AND (committed_at IS NULL) AND (released_at IS NULL) AND (expires_at IS NOT NULL)) OR (((status)::text = 'committed'::text) AND (committed_at IS NOT NULL) AND (released_at IS NULL)) OR (((status)::text = ANY ((ARRAY['released'::character varying, 'expired'::character varying])::text[])) AND (released_at IS NOT NULL))))
+);
+
+
+--
 -- Name: catalog_exchange_rates; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -3869,6 +4236,7 @@ CREATE TABLE public.catalog_product_accesses (
     event_product_id uuid NOT NULL,
     event_date_id uuid NOT NULL,
     type character varying NOT NULL,
+    seating_mode character varying,
     required_access_protection character varying,
     usage_limit integer,
     opens_offset_seconds integer,
@@ -3878,6 +4246,7 @@ CREATE TABLE public.catalog_product_accesses (
     CONSTRAINT catalog_product_accesses_offset_check CHECK (((opens_offset_seconds IS NULL) OR (closes_offset_seconds IS NULL) OR ((closes_offset_seconds - opens_offset_seconds) > 0))),
     CONSTRAINT catalog_product_accesses_protection_check CHECK (((required_access_protection IS NULL) OR ((required_access_protection)::text = ANY ((ARRAY['public'::character varying, 'soft_gated'::character varying, 'signed'::character varying])::text[])))),
     CONSTRAINT catalog_product_accesses_protection_stream_check CHECK ((((required_access_protection IS NULL) AND ((type)::text <> 'stream'::text)) OR ((required_access_protection IS NOT NULL) AND ((type)::text = 'stream'::text)))),
+    CONSTRAINT catalog_product_accesses_seating_mode_check CHECK (((((type)::text = 'venue'::text) AND (seating_mode IS NOT NULL) AND ((seating_mode)::text = ANY ((ARRAY['general_admission'::character varying, 'assigned_seating'::character varying])::text[]))) OR (((type)::text <> 'venue'::text) AND (seating_mode IS NULL)))),
     CONSTRAINT catalog_product_accesses_type_check CHECK (((type)::text = ANY ((ARRAY['venue'::character varying, 'stream'::character varying, 'parking'::character varying])::text[]))),
     CONSTRAINT catalog_product_accesses_usage_limit_check CHECK (((usage_limit > 0) OR (usage_limit IS NULL)))
 );
@@ -4009,6 +4378,20 @@ CREATE TABLE public.catalog_promotions (
     CONSTRAINT catalog_promotions_status_check CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'active'::character varying, 'disabled'::character varying])::text[]))),
     CONSTRAINT catalog_promotions_type_check CHECK (((type)::text = ANY ((ARRAY['percentage'::character varying, 'fixed'::character varying])::text[]))),
     CONSTRAINT catalog_promotions_window_check CHECK (((ends_at IS NULL) OR (starts_at IS NULL) OR (ends_at > starts_at)))
+);
+
+
+--
+-- Name: catalog_seat_section_products; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.catalog_seat_section_products (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    product_access_id uuid NOT NULL,
+    section_key character varying NOT NULL,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT catalog_seat_section_products_section_key_check CHECK ((length(btrim((section_key)::text)) > 0))
 );
 
 
@@ -4890,6 +5273,28 @@ CREATE TABLE public.events_consent_documents (
 
 
 --
+-- Name: events_event_cancellation_manual_tenders; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events_event_cancellation_manual_tenders (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    event_cancellation_id uuid CONSTRAINT events_event_cancellation_manual_event_cancellation_id_not_null NOT NULL,
+    manual_tender_id uuid CONSTRAINT events_event_cancellation_manual_tend_manual_tender_id_not_null NOT NULL,
+    status character varying DEFAULT 'pending'::character varying NOT NULL,
+    attempts integer DEFAULT 0 NOT NULL,
+    next_retry_at timestamp with time zone,
+    resolved_at timestamp with time zone,
+    last_error text,
+    lock_version integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT event_cancellation_manual_tenders_counters_check CHECK (((attempts >= 0) AND (lock_version >= 0))),
+    CONSTRAINT event_cancellation_manual_tenders_resolved_shape_check CHECK (((((status)::text = 'resolved'::text) AND (resolved_at IS NOT NULL)) OR (((status)::text <> 'resolved'::text) AND (resolved_at IS NULL)))),
+    CONSTRAINT event_cancellation_manual_tenders_status_check CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'processing'::character varying, 'manual_review'::character varying, 'resolved'::character varying, 'failed'::character varying])::text[])))
+);
+
+
+--
 -- Name: events_event_cancellation_payments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -4926,6 +5331,9 @@ CREATE TABLE public.events_event_cancellations (
     total_payments_count integer DEFAULT 0 NOT NULL,
     resolved_payments_count integer DEFAULT 0 NOT NULL,
     failed_payments_count integer DEFAULT 0 NOT NULL,
+    total_manual_tenders_count integer DEFAULT 0 NOT NULL,
+    resolved_manual_tenders_count integer DEFAULT 0 CONSTRAINT events_event_cancellations_resolved_manual_tenders_cou_not_null NOT NULL,
+    failed_manual_tenders_count integer DEFAULT 0 NOT NULL,
     initiated_at timestamp with time zone NOT NULL,
     refunds_started_at timestamp with time zone,
     completed_at timestamp with time zone,
@@ -4933,10 +5341,11 @@ CREATE TABLE public.events_event_cancellations (
     lock_version integer DEFAULT 0 NOT NULL,
     created_at timestamp(6) with time zone NOT NULL,
     updated_at timestamp(6) with time zone NOT NULL,
-    CONSTRAINT chk_events_event_cancellations_completed_counters CHECK ((((status)::text <> 'completed'::text) OR ((resolved_payments_count + failed_payments_count) = total_payments_count))),
+    CONSTRAINT chk_events_event_cancellations_completed_counters CHECK ((((status)::text <> 'completed'::text) OR (((resolved_payments_count + failed_payments_count) = total_payments_count) AND ((resolved_manual_tenders_count + failed_manual_tenders_count) = total_manual_tenders_count)))),
     CONSTRAINT chk_events_event_cancellations_counters_nonnegative CHECK (((total_payments_count >= 0) AND (resolved_payments_count >= 0) AND (failed_payments_count >= 0) AND (lock_version >= 0))),
     CONSTRAINT chk_events_event_cancellations_counters_within_total CHECK (((resolved_payments_count + failed_payments_count) <= total_payments_count)),
-    CONSTRAINT chk_events_event_cancellations_partial_failure CHECK ((((status)::text <> 'partially_failed'::text) OR (failed_payments_count > 0))),
+    CONSTRAINT chk_events_event_cancellations_manual_tender_counters CHECK (((total_manual_tenders_count >= 0) AND (resolved_manual_tenders_count >= 0) AND (failed_manual_tenders_count >= 0) AND ((resolved_manual_tenders_count + failed_manual_tenders_count) <= total_manual_tenders_count))),
+    CONSTRAINT chk_events_event_cancellations_partial_failure CHECK ((((status)::text <> 'partially_failed'::text) OR (failed_payments_count > 0) OR (failed_manual_tenders_count > 0))),
     CONSTRAINT chk_events_event_cancellations_status CHECK (((status)::text = ANY ((ARRAY['pending'::character varying, 'processing'::character varying, 'completed'::character varying, 'partially_failed'::character varying])::text[])))
 );
 
@@ -4974,6 +5383,22 @@ CREATE TABLE public.events_event_date_changes (
     updated_at timestamp(6) with time zone NOT NULL,
     CONSTRAINT events_event_date_changes_new_schedule_shape_check CHECK (((((change_type)::text = 'reschedule'::text) AND (new_start_at IS NOT NULL) AND (new_end_at IS NOT NULL)) OR (((change_type)::text = 'cancelled'::text) AND (new_start_at IS NULL) AND (new_end_at IS NULL)))),
     CONSTRAINT events_event_date_changes_type_check CHECK (((change_type)::text = ANY ((ARRAY['reschedule'::character varying, 'cancelled'::character varying])::text[])))
+);
+
+
+--
+-- Name: events_event_date_seat_maps; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events_event_date_seat_maps (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    event_date_id uuid NOT NULL,
+    venue_seat_map_revision_id uuid NOT NULL,
+    status character varying DEFAULT 'active'::character varying NOT NULL,
+    seat_inventory_frozen_at timestamp with time zone,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT chk_events_event_date_seat_maps_status CHECK (((status)::text = ANY ((ARRAY['active'::character varying, 'archived'::character varying])::text[])))
 );
 
 
@@ -5060,6 +5485,29 @@ CREATE TABLE public.events_event_participants (
     created_at timestamp(6) with time zone NOT NULL,
     updated_at timestamp(6) with time zone NOT NULL,
     CONSTRAINT chk_event_participants_type CHECK (((type)::text = ANY ((ARRAY['performer'::character varying, 'speaker'::character varying, 'host'::character varying, 'instructor'::character varying, 'panelist'::character varying, 'team'::character varying, 'guest'::character varying])::text[])))
+);
+
+
+--
+-- Name: events_event_seats; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events_event_seats (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    event_date_seat_map_id uuid NOT NULL,
+    seat_key character varying NOT NULL,
+    section_key character varying NOT NULL,
+    row_label character varying NOT NULL,
+    seat_label character varying NOT NULL,
+    x integer NOT NULL,
+    y integer NOT NULL,
+    features jsonb DEFAULT '{}'::jsonb NOT NULL,
+    status character varying DEFAULT 'available'::character varying NOT NULL,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT chk_events_event_seats_coordinates CHECK ((((x >= 0) AND (x <= 10000)) AND ((y >= 0) AND (y <= 10000)))),
+    CONSTRAINT chk_events_event_seats_features_object CHECK (((jsonb_typeof(features) = 'object'::text) AND (((features - 'aisle'::text) - 'accessible'::text) = '{}'::jsonb) AND ((NOT (features ? 'aisle'::text)) OR (jsonb_typeof((features -> 'aisle'::text)) = 'boolean'::text)) AND ((NOT (features ? 'accessible'::text)) OR (jsonb_typeof((features -> 'accessible'::text)) = 'boolean'::text)))),
+    CONSTRAINT chk_events_event_seats_status CHECK (((status)::text = ANY ((ARRAY['available'::character varying, 'blocked'::character varying])::text[])))
 );
 
 
@@ -5240,6 +5688,27 @@ CREATE TABLE public.events_staff_invitations (
 
 
 --
+-- Name: events_venue_seat_map_revisions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.events_venue_seat_map_revisions (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    venue_id uuid NOT NULL,
+    source_event_id uuid,
+    created_by_id uuid,
+    version integer NOT NULL,
+    status character varying DEFAULT 'draft'::character varying NOT NULL,
+    geometry jsonb DEFAULT '{}'::jsonb NOT NULL,
+    published_at timestamp with time zone,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT chk_venue_seat_map_revisions_geometry_size CHECK (((jsonb_typeof(geometry) = 'object'::text) AND (jsonb_array_length(COALESCE((geometry -> 'shapes'::text), '[]'::jsonb)) <= 1000) AND (jsonb_array_length(COALESCE((geometry -> 'sections'::text), '[]'::jsonb)) <= 1000) AND (jsonb_array_length(COALESCE((geometry -> 'seats'::text), '[]'::jsonb)) <= 10000))),
+    CONSTRAINT chk_venue_seat_map_revisions_status CHECK (((status)::text = ANY ((ARRAY['draft'::character varying, 'published'::character varying])::text[]))),
+    CONSTRAINT chk_venue_seat_map_revisions_version_positive CHECK ((version > 0))
+);
+
+
+--
 -- Name: events_venues; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -5278,6 +5747,7 @@ CREATE TABLE public.finance_ledger_entries (
     event_id uuid,
     order_id uuid,
     payment_id uuid,
+    manual_tender_id uuid,
     refund_id uuid,
     reverses_entry_id uuid,
     type character varying NOT NULL,
@@ -5290,6 +5760,7 @@ CREATE TABLE public.finance_ledger_entries (
     CONSTRAINT finance_ledger_entries_currency_check CHECK (((currency)::text ~ '^[A-Z]{3}$'::text)),
     CONSTRAINT finance_ledger_entries_nonzero_amount CHECK ((amount_minor <> 0)),
     CONSTRAINT finance_ledger_entries_sign_check CHECK (((((type)::text = 'sale'::text) AND (amount_minor > 0)) OR (((type)::text = ANY ((ARRAY['platform_fee'::character varying, 'processing_fee'::character varying, 'refund'::character varying, 'chargeback'::character varying, 'payout'::character varying])::text[])) AND (amount_minor < 0)) OR ((type)::text = 'adjustment'::text))),
+    CONSTRAINT finance_ledger_entries_single_tender_source_check CHECK (((payment_id IS NULL) OR (manual_tender_id IS NULL))),
     CONSTRAINT finance_ledger_entries_type_check CHECK (((type)::text = ANY ((ARRAY['sale'::character varying, 'platform_fee'::character varying, 'processing_fee'::character varying, 'refund'::character varying, 'chargeback'::character varying, 'adjustment'::character varying, 'payout'::character varying])::text[])))
 );
 
@@ -6467,6 +6938,35 @@ CREATE TABLE public.orders_gift_purchases (
 
 
 --
+-- Name: orders_manual_tenders; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.orders_manual_tenders (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    order_id uuid NOT NULL,
+    accepted_by_id uuid NOT NULL,
+    status character varying DEFAULT 'accepted'::character varying NOT NULL,
+    tendered_minor bigint NOT NULL,
+    amount_due_minor bigint NOT NULL,
+    received_minor bigint NOT NULL,
+    change_minor bigint NOT NULL,
+    currency character varying(3) NOT NULL,
+    receipt_reference character varying(120),
+    idempotency_key_digest character varying(64) NOT NULL,
+    request_digest character varying(64) NOT NULL,
+    accepted_at timestamp with time zone NOT NULL,
+    lock_version integer DEFAULT 0 NOT NULL,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT orders_manual_tenders_amounts_check CHECK (((tendered_minor >= amount_due_minor) AND (amount_due_minor > 0) AND (received_minor = amount_due_minor) AND (change_minor = (tendered_minor - received_minor)))),
+    CONSTRAINT orders_manual_tenders_currency_check CHECK (((currency)::text ~ '^[A-Z]{3}$'::text)),
+    CONSTRAINT orders_manual_tenders_digest_check CHECK ((((idempotency_key_digest)::text ~ '^[0-9a-f]{64}$'::text) AND ((request_digest)::text ~ '^[0-9a-f]{64}$'::text))),
+    CONSTRAINT orders_manual_tenders_lock_version_check CHECK ((lock_version >= 0)),
+    CONSTRAINT orders_manual_tenders_status_check CHECK (((status)::text = 'accepted'::text))
+);
+
+
+--
 -- Name: orders_order_adjustments; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -6748,7 +7248,8 @@ CREATE TABLE public.orders_refund_items (
 
 CREATE TABLE public.orders_refunds (
     id uuid DEFAULT uuidv7() NOT NULL,
-    payment_id uuid NOT NULL,
+    payment_id uuid,
+    manual_tender_id uuid,
     billing_purchase_id uuid,
     event_cancellation_id uuid,
     type character varying NOT NULL,
@@ -6771,7 +7272,7 @@ CREATE TABLE public.orders_refunds (
     created_at timestamp(6) with time zone NOT NULL,
     updated_at timestamp(6) with time zone NOT NULL,
     CONSTRAINT orders_refunds_billing_purchase_reason_check CHECK ((((type)::text <> 'billing_purchase_refund'::text) OR ((reason_code)::text = ANY ((ARRAY['featured_placement_cancelled'::character varying, 'event_cancelled'::character varying])::text[])))),
-    CONSTRAINT orders_refunds_billing_purchase_shape_check CHECK (((((type)::text = 'billing_purchase_refund'::text) AND (billing_purchase_id IS NOT NULL) AND (event_cancellation_id IS NULL)) OR (((type)::text <> 'billing_purchase_refund'::text) AND (billing_purchase_id IS NULL)))),
+    CONSTRAINT orders_refunds_billing_purchase_shape_check CHECK (((((type)::text = 'billing_purchase_refund'::text) AND (billing_purchase_id IS NOT NULL) AND (event_cancellation_id IS NULL) AND (payment_id IS NOT NULL) AND (manual_tender_id IS NULL)) OR (((type)::text = 'payment_reversal'::text) AND (billing_purchase_id IS NULL) AND (payment_id IS NOT NULL) AND (manual_tender_id IS NULL)) OR (((type)::text = 'item_refund'::text) AND (billing_purchase_id IS NULL) AND (((payment_id IS NOT NULL) AND (manual_tender_id IS NULL)) OR ((payment_id IS NULL) AND (manual_tender_id IS NOT NULL)))))),
     CONSTRAINT orders_refunds_manual_resolution_check CHECK (((manual_resolved_at IS NULL) OR ((manual_resolved_by_id IS NOT NULL) AND (btrim((manual_resolution_reason)::text) <> ''::text) AND (btrim((manual_evidence_reference)::text) <> ''::text)))),
     CONSTRAINT orders_refunds_provider_fee_pair_check CHECK ((((provider_fee_minor IS NULL) AND (provider_fee_currency IS NULL) AND (provider_fee_recorded_at IS NULL)) OR ((provider_fee_minor IS NOT NULL) AND (provider_fee_minor >= 0) AND (provider_fee_currency IS NOT NULL) AND ((provider_fee_currency)::text ~ '^[A-Z]{3}$'::text) AND (provider_fee_recorded_at IS NOT NULL)))),
     CONSTRAINT orders_refunds_status_check CHECK (((status)::text = ANY ((ARRAY['created'::character varying, 'pending_funds'::character varying, 'processing'::character varying, 'manual_review'::character varying, 'succeeded'::character varying, 'failed'::character varying])::text[]))),
@@ -6901,6 +7402,28 @@ CREATE TABLE public.ticketing_access_codes (
     CONSTRAINT ticketing_access_codes_max_uses_check CHECK (((max_uses IS NULL) OR (max_uses >= 1))),
     CONSTRAINT ticketing_access_codes_used_count_check CHECK ((used_count >= 0)),
     CONSTRAINT ticketing_access_codes_window_check CHECK (((expires_at IS NULL) OR (starts_at IS NULL) OR (expires_at > starts_at)))
+);
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.ticketing_admission_slot_seat_assignments (
+    id uuid DEFAULT uuidv7() NOT NULL,
+    admission_slot_id uuid CONSTRAINT ticketing_admission_slot_seat_assign_admission_slot_id_not_null NOT NULL,
+    event_date_id uuid CONSTRAINT ticketing_admission_slot_seat_assignment_event_date_id_not_null NOT NULL,
+    event_seat_id uuid CONSTRAINT ticketing_admission_slot_seat_assignment_event_seat_id_not_null NOT NULL,
+    event_seat_reservation_id uuid CONSTRAINT ticketing_admission_slot_sea_event_seat_reservation_id_not_null NOT NULL,
+    release_refund_item_id uuid,
+    status character varying DEFAULT 'assigned'::character varying NOT NULL,
+    release_reason character varying,
+    assigned_at timestamp with time zone NOT NULL,
+    released_at timestamp with time zone,
+    created_at timestamp(6) with time zone NOT NULL,
+    updated_at timestamp(6) with time zone NOT NULL,
+    CONSTRAINT chk_ticket_seat_assignments_release_state CHECK (((((status)::text = 'assigned'::text) AND (released_at IS NULL) AND (release_reason IS NULL) AND (release_refund_item_id IS NULL)) OR (((status)::text = 'released'::text) AND (released_at IS NOT NULL) AND ((((release_reason)::text = 'item_refunded'::text) AND (release_refund_item_id IS NOT NULL)) OR (((release_reason)::text = 'gift_expired'::text) AND (release_refund_item_id IS NULL)))))),
+    CONSTRAINT chk_ticket_seat_assignments_status CHECK (((status)::text = ANY ((ARRAY['assigned'::character varying, 'released'::character varying])::text[])))
 );
 
 
@@ -7911,6 +8434,14 @@ ALTER TABLE ONLY public.catalog_event_products
 
 
 --
+-- Name: catalog_event_seat_reservations catalog_event_seat_reservations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_event_seat_reservations
+    ADD CONSTRAINT catalog_event_seat_reservations_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: catalog_exchange_rates catalog_exchange_rates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -7996,6 +8527,14 @@ ALTER TABLE ONLY public.catalog_promotion_products
 
 ALTER TABLE ONLY public.catalog_promotions
     ADD CONSTRAINT catalog_promotions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: catalog_seat_section_products catalog_seat_section_products_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_seat_section_products
+    ADD CONSTRAINT catalog_seat_section_products_pkey PRIMARY KEY (id);
 
 
 --
@@ -8311,6 +8850,14 @@ ALTER TABLE ONLY public.events_consent_documents
 
 
 --
+-- Name: events_event_cancellation_manual_tenders events_event_cancellation_manual_tenders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_cancellation_manual_tenders
+    ADD CONSTRAINT events_event_cancellation_manual_tenders_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: events_event_cancellation_payments events_event_cancellation_payments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8343,6 +8890,14 @@ ALTER TABLE ONLY public.events_event_date_changes
 
 
 --
+-- Name: events_event_date_seat_maps events_event_date_seat_maps_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_date_seat_maps
+    ADD CONSTRAINT events_event_date_seat_maps_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: events_event_dates events_event_dates_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8372,6 +8927,14 @@ ALTER TABLE ONLY public.events_event_organizations
 
 ALTER TABLE ONLY public.events_event_participants
     ADD CONSTRAINT events_event_participants_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events_event_seats events_event_seats_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_seats
+    ADD CONSTRAINT events_event_seats_pkey PRIMARY KEY (id);
 
 
 --
@@ -8428,6 +8991,14 @@ ALTER TABLE ONLY public.events_recurrence_rules
 
 ALTER TABLE ONLY public.events_staff_invitations
     ADD CONSTRAINT events_staff_invitations_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: events_venue_seat_map_revisions events_venue_seat_map_revisions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_venue_seat_map_revisions
+    ADD CONSTRAINT events_venue_seat_map_revisions_pkey PRIMARY KEY (id);
 
 
 --
@@ -8799,6 +9370,14 @@ ALTER TABLE ONLY public.orders_gift_purchases
 
 
 --
+-- Name: orders_manual_tenders orders_manual_tenders_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.orders_manual_tenders
+    ADD CONSTRAINT orders_manual_tenders_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: orders_order_adjustments orders_order_adjustments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -8908,6 +9487,14 @@ ALTER TABLE ONLY public.schema_migrations
 
 ALTER TABLE ONLY public.ticketing_access_codes
     ADD CONSTRAINT ticketing_access_codes_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments ticketing_admission_slot_seat_assignments_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ticketing_admission_slot_seat_assignments
+    ADD CONSTRAINT ticketing_admission_slot_seat_assignments_pkey PRIMARY KEY (id);
 
 
 --
@@ -9423,6 +10010,20 @@ CREATE UNIQUE INDEX idx_date_allocations_on_product_and_date ON public.catalog_p
 
 
 --
+-- Name: idx_event_cancellation_manual_tenders_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_event_cancellation_manual_tenders_unique ON public.events_event_cancellation_manual_tenders USING btree (event_cancellation_id, manual_tender_id);
+
+
+--
+-- Name: idx_event_cancellation_manual_tenders_work; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_event_cancellation_manual_tenders_work ON public.events_event_cancellation_manual_tenders USING btree (event_cancellation_id, status, next_retry_at);
+
+
+--
 -- Name: idx_event_cancellation_payments_unique; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -9455,6 +10056,27 @@ CREATE INDEX idx_event_payer_selections_on_actor ON public.commercial_event_paye
 --
 
 CREATE UNIQUE INDEX idx_event_payer_selections_on_event_component ON public.commercial_event_payer_selections USING btree (event_id, fee_component_id);
+
+
+--
+-- Name: idx_event_seat_reservations_expiry; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_event_seat_reservations_expiry ON public.catalog_event_seat_reservations USING btree (event_date_id, status, expires_at);
+
+
+--
+-- Name: idx_event_seat_reservations_live_seat; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_event_seat_reservations_live_seat ON public.catalog_event_seat_reservations USING btree (event_seat_id) WHERE ((status)::text = ANY ((ARRAY['held'::character varying, 'committed'::character varying])::text[]));
+
+
+--
+-- Name: idx_event_seat_reservations_order_slot; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_event_seat_reservations_order_slot ON public.catalog_event_seat_reservations USING btree (order_item_id, event_date_id, package_unit_number, admission_position);
 
 
 --
@@ -9630,6 +10252,20 @@ CREATE UNIQUE INDEX idx_live_ticketing_scanner_invitation_code ON public.ticketi
 --
 
 CREATE UNIQUE INDEX idx_live_ticketing_scanner_invitation_phone ON public.ticketing_scanner_invitations USING btree (event_id, phone_digest) WHERE ((status)::text = ANY ((ARRAY['pending'::character varying, 'paired'::character varying, 'pairing_reset'::character varying])::text[]));
+
+
+--
+-- Name: idx_manual_tenders_actor_accepted_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_manual_tenders_actor_accepted_at ON public.orders_manual_tenders USING btree (accepted_by_id, accepted_at);
+
+
+--
+-- Name: idx_manual_tenders_idempotency_digest; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_manual_tenders_idempotency_digest ON public.orders_manual_tenders USING btree (idempotency_key_digest);
 
 
 --
@@ -10193,6 +10829,13 @@ CREATE UNIQUE INDEX idx_on_create_idempotency_key_digest_8e9978863f ON public.ti
 
 
 --
+-- Name: idx_on_event_date_seat_map_id_section_key_89ee187dca; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_on_event_date_seat_map_id_section_key_89ee187dca ON public.events_event_seats USING btree (event_date_seat_map_id, section_key);
+
+
+--
 -- Name: idx_on_event_id_category_released_at_73cc832cb9; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -10281,6 +10924,13 @@ CREATE UNIQUE INDEX idx_on_event_id_user_id_role_75273129b3 ON public.events_eve
 --
 
 CREATE INDEX idx_on_fee_schedule_id_status_ac4c487e1e ON public.commercial_fee_schedule_versions USING btree (fee_schedule_id, status);
+
+
+--
+-- Name: idx_on_manual_tender_id_901644768b; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_on_manual_tender_id_901644768b ON public.events_event_cancellation_manual_tenders USING btree (manual_tender_id);
 
 
 --
@@ -10463,6 +11113,13 @@ CREATE INDEX idx_on_ticket_type_id_user_id_selected_event_date_i_7da88dda27 ON p
 --
 
 CREATE INDEX idx_on_user_id_category_released_at_516f0054eb ON public.core_data_retention_holds USING btree (user_id, category, released_at);
+
+
+--
+-- Name: idx_on_venue_seat_map_revision_id_89361ea0bb; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_on_venue_seat_map_revision_id_89361ea0bb ON public.events_event_date_seat_maps USING btree (venue_seat_map_revision_id);
 
 
 --
@@ -11019,6 +11676,13 @@ CREATE UNIQUE INDEX idx_scanner_device_idempotencies_operation_key ON public.tic
 
 
 --
+-- Name: idx_seat_section_products_access_section; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_seat_section_products_access_section ON public.catalog_seat_section_products USING btree (product_access_id, section_key);
+
+
+--
 -- Name: idx_stream_session_authorization; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -11051,6 +11715,41 @@ CREATE INDEX idx_subsidy_reservations_on_order ON public.commercial_subsidy_rese
 --
 
 CREATE INDEX idx_subsidy_reservations_on_status_and_expiry ON public.commercial_subsidy_reservations USING btree (status, expires_at);
+
+
+--
+-- Name: idx_ticket_seat_assignments_active_seat; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_ticket_seat_assignments_active_seat ON public.ticketing_admission_slot_seat_assignments USING btree (event_seat_id) WHERE ((status)::text = 'assigned'::text);
+
+
+--
+-- Name: idx_ticket_seat_assignments_active_slot_date; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_ticket_seat_assignments_active_slot_date ON public.ticketing_admission_slot_seat_assignments USING btree (admission_slot_id, event_date_id) WHERE ((status)::text = 'assigned'::text);
+
+
+--
+-- Name: idx_ticket_seat_assignments_refund_item; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_ticket_seat_assignments_refund_item ON public.ticketing_admission_slot_seat_assignments USING btree (release_refund_item_id);
+
+
+--
+-- Name: idx_ticket_seat_assignments_reservation; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX idx_ticket_seat_assignments_reservation ON public.ticketing_admission_slot_seat_assignments USING btree (event_seat_reservation_id);
+
+
+--
+-- Name: idx_ticket_seat_assignments_slot_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX idx_ticket_seat_assignments_slot_status ON public.ticketing_admission_slot_seat_assignments USING btree (admission_slot_id, status, event_date_id);
 
 
 --
@@ -11310,6 +12009,13 @@ CREATE UNIQUE INDEX index_active_storage_blobs_on_key ON public.active_storage_b
 --
 
 CREATE UNIQUE INDEX index_active_storage_variant_records_uniqueness ON public.active_storage_variant_records USING btree (blob_id, variation_digest);
+
+
+--
+-- Name: index_catalog_event_seat_reservations_on_reservation_group_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_catalog_event_seat_reservations_on_reservation_group_id ON public.catalog_event_seat_reservations USING btree (reservation_group_id);
 
 
 --
@@ -11992,6 +12698,13 @@ CREATE UNIQUE INDEX index_events_categories_on_slug ON public.events_categories 
 
 
 --
+-- Name: index_events_date_seat_maps_on_date_active; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_events_date_seat_maps_on_date_active ON public.events_event_date_seat_maps USING btree (event_date_id) WHERE ((status)::text = 'active'::text);
+
+
+--
 -- Name: index_events_event_cancellation_payments_on_payment_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12062,6 +12775,13 @@ CREATE INDEX index_events_event_date_changes_on_event_id_and_created_at ON publi
 
 
 --
+-- Name: index_events_event_date_seat_maps_on_event_date_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_events_event_date_seat_maps_on_event_date_id ON public.events_event_date_seat_maps USING btree (event_date_id);
+
+
+--
 -- Name: index_events_event_dates_on_event_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12087,6 +12807,20 @@ CREATE INDEX index_events_event_dates_on_event_id_and_starts_at ON public.events
 --
 
 CREATE INDEX index_events_event_organizations_on_organization_id ON public.events_event_organizations USING btree (organization_id);
+
+
+--
+-- Name: index_events_event_seats_on_event_date_seat_map_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_events_event_seats_on_event_date_seat_map_id_and_status ON public.events_event_seats USING btree (event_date_seat_map_id, status);
+
+
+--
+-- Name: index_events_event_seats_on_map_and_seat_key; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_events_event_seats_on_map_and_seat_key ON public.events_event_seats USING btree (event_date_seat_map_id, seat_key);
 
 
 --
@@ -12160,6 +12894,34 @@ CREATE INDEX index_events_staff_invitations_on_expires_at ON public.events_staff
 
 
 --
+-- Name: index_events_venue_map_revisions_on_venue_and_version; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_events_venue_map_revisions_on_venue_and_version ON public.events_venue_seat_map_revisions USING btree (venue_id, version);
+
+
+--
+-- Name: index_events_venue_seat_map_revisions_on_created_by_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_events_venue_seat_map_revisions_on_created_by_id ON public.events_venue_seat_map_revisions USING btree (created_by_id);
+
+
+--
+-- Name: index_events_venue_seat_map_revisions_on_source_event_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_events_venue_seat_map_revisions_on_source_event_id ON public.events_venue_seat_map_revisions USING btree (source_event_id);
+
+
+--
+-- Name: index_events_venue_seat_map_revisions_on_venue_id_and_status; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_events_venue_seat_map_revisions_on_venue_id_and_status ON public.events_venue_seat_map_revisions USING btree (venue_id, status);
+
+
+--
 -- Name: index_events_venues_on_active; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12192,6 +12954,13 @@ CREATE UNIQUE INDEX index_events_venues_on_slug ON public.events_venues USING bt
 --
 
 CREATE INDEX index_events_venues_on_verified ON public.events_venues USING btree (verified);
+
+
+--
+-- Name: index_finance_ledger_entries_on_manual_tender_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_finance_ledger_entries_on_manual_tender_id ON public.finance_ledger_entries USING btree (manual_tender_id);
 
 
 --
@@ -12377,6 +13146,13 @@ CREATE UNIQUE INDEX index_orders_gift_purchases_on_token_digest ON public.orders
 
 
 --
+-- Name: index_orders_manual_tenders_on_order_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX index_orders_manual_tenders_on_order_id ON public.orders_manual_tenders USING btree (order_id);
+
+
+--
 -- Name: index_orders_refund_items_on_event_date_change_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -12423,6 +13199,13 @@ CREATE INDEX index_orders_refunds_on_event_cancellation_id ON public.orders_refu
 --
 
 CREATE UNIQUE INDEX index_orders_refunds_on_idempotency_key ON public.orders_refunds USING btree (idempotency_key);
+
+
+--
+-- Name: index_orders_refunds_on_manual_tender_id; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX index_orders_refunds_on_manual_tender_id ON public.orders_refunds USING btree (manual_tender_id);
 
 
 --
@@ -12797,6 +13580,34 @@ CREATE INDEX index_ticketing_tickets_on_owner_user_id ON public.ticketing_ticket
 
 
 --
+-- Name: events_event_seats event_seat_status_reserved; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER event_seat_status_reserved BEFORE UPDATE OF status ON public.events_event_seats FOR EACH ROW EXECUTE FUNCTION public.prevent_reserved_event_seat_status_change();
+
+
+--
+-- Name: events_event_seats event_seat_topology_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER event_seat_topology_immutable BEFORE INSERT OR DELETE OR UPDATE ON public.events_event_seats FOR EACH ROW EXECUTE FUNCTION public.prevent_event_seat_topology_mutation();
+
+
+--
+-- Name: events_event_date_seat_maps frozen_event_date_seat_map_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER frozen_event_date_seat_map_immutable BEFORE DELETE OR UPDATE ON public.events_event_date_seat_maps FOR EACH ROW EXECUTE FUNCTION public.prevent_frozen_event_date_seat_map_mutation();
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments ticket_seat_assignment_history_guard; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER ticket_seat_assignment_history_guard BEFORE DELETE OR UPDATE ON public.ticketing_admission_slot_seat_assignments FOR EACH ROW EXECUTE FUNCTION public.protect_ticket_seat_assignment_history();
+
+
+--
 -- Name: commercial_approvals trg_commercial_approval_append_only; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -12930,6 +13741,13 @@ CREATE CONSTRAINT TRIGGER trg_date_allocation_sum_check AFTER INSERT OR DELETE O
 
 
 --
+-- Name: events_event_cancellation_manual_tenders trg_event_cancellation_manual_tender_integrity; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_event_cancellation_manual_tender_integrity BEFORE INSERT OR UPDATE ON public.events_event_cancellation_manual_tenders FOR EACH ROW EXECUTE FUNCTION public.event_cancellation_manual_tender_integrity();
+
+
+--
 -- Name: events_event_cancellation_payments trg_event_cancellation_payment_integrity; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -12955,6 +13773,13 @@ CREATE TRIGGER trg_finance_ledger_entry_immutable BEFORE DELETE OR UPDATE ON pub
 --
 
 CREATE TRIGGER trg_finance_ledger_entry_integrity BEFORE INSERT OR UPDATE ON public.finance_ledger_entries FOR EACH ROW EXECUTE FUNCTION public.finance_ledger_entry_integrity();
+
+
+--
+-- Name: finance_ledger_entries trg_finance_manual_tender_integrity; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_finance_manual_tender_integrity BEFORE INSERT OR UPDATE ON public.finance_ledger_entries FOR EACH ROW EXECUTE FUNCTION public.finance_manual_tender_integrity();
 
 
 --
@@ -12990,6 +13815,13 @@ CREATE TRIGGER trg_legal_version_locked BEFORE UPDATE ON public.legal_document_v
 --
 
 CREATE TRIGGER trg_legal_version_nodelete BEFORE DELETE ON public.legal_document_versions FOR EACH ROW EXECUTE FUNCTION public.legal_version_delete_guard();
+
+
+--
+-- Name: orders_refunds trg_manual_tender_refund_integrity; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_manual_tender_refund_integrity BEFORE INSERT OR UPDATE ON public.orders_refunds FOR EACH ROW EXECUTE FUNCTION public.orders_manual_tender_refund_integrity();
 
 
 --
@@ -13046,6 +13878,20 @@ CREATE TRIGGER trg_marketplace_seller_payout_allocation_integrity BEFORE INSERT 
 --
 
 CREATE TRIGGER trg_messaging_credit_ledger_entry_immutable BEFORE DELETE OR UPDATE ON public.messaging_credit_ledger_entries FOR EACH ROW EXECUTE FUNCTION public.messaging_credit_ledger_entry_immutable();
+
+
+--
+-- Name: orders_manual_tenders trg_orders_manual_tender_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_orders_manual_tender_immutable BEFORE DELETE OR UPDATE ON public.orders_manual_tenders FOR EACH ROW EXECUTE FUNCTION public.orders_manual_tender_immutable();
+
+
+--
+-- Name: orders_manual_tenders trg_orders_manual_tender_integrity; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER trg_orders_manual_tender_integrity BEFORE INSERT ON public.orders_manual_tenders FOR EACH ROW EXECUTE FUNCTION public.orders_manual_tender_integrity();
 
 
 --
@@ -13403,6 +14249,21 @@ CREATE CONSTRAINT TRIGGER trg_ticketing_stream_session_same_event AFTER INSERT O
 --
 
 CREATE TRIGGER trg_ticketing_ticket_scope_guard BEFORE INSERT OR UPDATE ON public.ticketing_tickets FOR EACH ROW EXECUTE FUNCTION public.ticketing_ticket_scope_guard();
+
+
+--
+-- Name: events_venue_seat_map_revisions venue_seat_map_revision_immutable; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER venue_seat_map_revision_immutable BEFORE DELETE OR UPDATE ON public.events_venue_seat_map_revisions FOR EACH ROW EXECUTE FUNCTION public.prevent_published_venue_seat_map_revision_mutation();
+
+
+--
+-- Name: catalog_seat_section_products fk_catalog_seat_section_products_access; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_seat_section_products
+    ADD CONSTRAINT fk_catalog_seat_section_products_access FOREIGN KEY (product_access_id) REFERENCES public.catalog_product_accesses(id);
 
 
 --
@@ -13878,6 +14739,14 @@ ALTER TABLE ONLY public.catalog_product_inventories
 
 
 --
+-- Name: finance_ledger_entries fk_rails_1ce295ff7c; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.finance_ledger_entries
+    ADD CONSTRAINT fk_rails_1ce295ff7c FOREIGN KEY (manual_tender_id) REFERENCES public.orders_manual_tenders(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: orders_payment_events fk_rails_1de614fb3c; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -14222,6 +15091,14 @@ ALTER TABLE ONLY public.core_data_retention_holds
 
 
 --
+-- Name: orders_manual_tenders fk_rails_33213d3a3d; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.orders_manual_tenders
+    ADD CONSTRAINT fk_rails_33213d3a3d FOREIGN KEY (accepted_by_id) REFERENCES public.core_users(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: catalog_product_prices fk_rails_34242da597; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -14283,6 +15160,14 @@ ALTER TABLE ONLY public.ticketing_admission_uses
 
 ALTER TABLE ONLY public.catalog_promotion_products
     ADD CONSTRAINT fk_rails_3a174a3c7f FOREIGN KEY (event_product_id) REFERENCES public.catalog_event_products(id);
+
+
+--
+-- Name: events_event_date_seat_maps fk_rails_3add1137ab; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_date_seat_maps
+    ADD CONSTRAINT fk_rails_3add1137ab FOREIGN KEY (event_date_id) REFERENCES public.events_event_dates(id) ON DELETE CASCADE;
 
 
 --
@@ -14526,6 +15411,14 @@ ALTER TABLE ONLY public.messaging_campaigns
 
 
 --
+-- Name: catalog_event_seat_reservations fk_rails_53e0ccad45; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_event_seat_reservations
+    ADD CONSTRAINT fk_rails_53e0ccad45 FOREIGN KEY (order_item_id) REFERENCES public.orders_order_items(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: ticketing_registrations fk_rails_55788dc7bd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -14734,6 +15627,14 @@ ALTER TABLE ONLY public.ticketing_scanner_invitations
 
 
 --
+-- Name: events_event_cancellation_manual_tenders fk_rails_61d91ae9f2; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_cancellation_manual_tenders
+    ADD CONSTRAINT fk_rails_61d91ae9f2 FOREIGN KEY (event_cancellation_id) REFERENCES public.events_event_cancellations(id) ON DELETE CASCADE;
+
+
+--
 -- Name: catalog_venue_capacity_reservations fk_rails_644ded3b72; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -14854,6 +15755,14 @@ ALTER TABLE ONLY public.marketplace_resale_listings
 
 
 --
+-- Name: events_event_cancellation_manual_tenders fk_rails_6da42d924a; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_cancellation_manual_tenders
+    ADD CONSTRAINT fk_rails_6da42d924a FOREIGN KEY (manual_tender_id) REFERENCES public.orders_manual_tenders(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: ticketing_ticket_suspensions fk_rails_6e1f401ddd; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -14931,6 +15840,14 @@ ALTER TABLE ONLY public.orders_orders
 
 ALTER TABLE ONLY public.marketplace_seller_ledger_entries
     ADD CONSTRAINT fk_rails_7534d47a0a FOREIGN KEY (resale_sale_id) REFERENCES public.marketplace_resale_sales(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: events_event_date_seat_maps fk_rails_756bb5df85; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_date_seat_maps
+    ADD CONSTRAINT fk_rails_756bb5df85 FOREIGN KEY (venue_seat_map_revision_id) REFERENCES public.events_venue_seat_map_revisions(id) ON DELETE RESTRICT;
 
 
 --
@@ -15110,6 +16027,14 @@ ALTER TABLE ONLY public.ticketing_registration_form_versions
 
 
 --
+-- Name: orders_refunds fk_rails_81a2f1f9f3; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.orders_refunds
+    ADD CONSTRAINT fk_rails_81a2f1f9f3 FOREIGN KEY (manual_tender_id) REFERENCES public.orders_manual_tenders(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: finance_payout_accounts fk_rails_81b1b01315; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -15243,6 +16168,14 @@ ALTER TABLE ONLY public.marketplace_seller_payouts
 
 ALTER TABLE ONLY public.orders_refund_items
     ADD CONSTRAINT fk_rails_8c344b48e7 FOREIGN KEY (refund_id) REFERENCES public.orders_refunds(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: catalog_event_seat_reservations fk_rails_8c96f937b0; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_event_seat_reservations
+    ADD CONSTRAINT fk_rails_8c96f937b0 FOREIGN KEY (event_date_id) REFERENCES public.events_event_dates(id) ON DELETE RESTRICT;
 
 
 --
@@ -15427,6 +16360,30 @@ ALTER TABLE ONLY public.ticketing_tickets
 
 ALTER TABLE ONLY public.ticketing_scanner_assignment_zones
     ADD CONSTRAINT fk_rails_9da19bf68b FOREIGN KEY (access_zone_id) REFERENCES public.events_access_zones(id);
+
+
+--
+-- Name: events_event_seats fk_rails_9e73c200f9; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_event_seats
+    ADD CONSTRAINT fk_rails_9e73c200f9 FOREIGN KEY (event_date_seat_map_id) REFERENCES public.events_event_date_seat_maps(id) ON DELETE CASCADE;
+
+
+--
+-- Name: catalog_event_seat_reservations fk_rails_9f4a701663; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_event_seat_reservations
+    ADD CONSTRAINT fk_rails_9f4a701663 FOREIGN KEY (event_seat_id) REFERENCES public.events_event_seats(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: events_venue_seat_map_revisions fk_rails_a002a41855; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_venue_seat_map_revisions
+    ADD CONSTRAINT fk_rails_a002a41855 FOREIGN KEY (venue_id) REFERENCES public.events_venues(id) ON DELETE CASCADE;
 
 
 --
@@ -16174,6 +17131,14 @@ ALTER TABLE ONLY public.messaging_campaign_credit_allocations
 
 
 --
+-- Name: catalog_event_seat_reservations fk_rails_df1abe1e79; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.catalog_event_seat_reservations
+    ADD CONSTRAINT fk_rails_df1abe1e79 FOREIGN KEY (product_access_id) REFERENCES public.catalog_product_accesses(id) ON DELETE RESTRICT;
+
+
+--
 -- Name: messaging_credit_rate_versions fk_rails_df3f5ff565; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -16339,6 +17304,14 @@ ALTER TABLE ONLY public.ticketing_credentials
 
 ALTER TABLE ONLY public.ticketing_scanner_assignment_zones
     ADD CONSTRAINT fk_rails_e98676d95b FOREIGN KEY (scanner_device_assignment_id) REFERENCES public.ticketing_scanner_device_assignments(id);
+
+
+--
+-- Name: orders_manual_tenders fk_rails_ebae973c73; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.orders_manual_tenders
+    ADD CONSTRAINT fk_rails_ebae973c73 FOREIGN KEY (order_id) REFERENCES public.orders_orders(id) ON DELETE RESTRICT;
 
 
 --
@@ -16598,6 +17571,62 @@ ALTER TABLE ONLY public.catalog_product_access_zones
 
 
 --
+-- Name: ticketing_admission_slot_seat_assignments fk_ticket_seat_assignments_date; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ticketing_admission_slot_seat_assignments
+    ADD CONSTRAINT fk_ticket_seat_assignments_date FOREIGN KEY (event_date_id) REFERENCES public.events_event_dates(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments fk_ticket_seat_assignments_refund_item; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ticketing_admission_slot_seat_assignments
+    ADD CONSTRAINT fk_ticket_seat_assignments_refund_item FOREIGN KEY (release_refund_item_id) REFERENCES public.orders_refund_items(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments fk_ticket_seat_assignments_reservation; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ticketing_admission_slot_seat_assignments
+    ADD CONSTRAINT fk_ticket_seat_assignments_reservation FOREIGN KEY (event_seat_reservation_id) REFERENCES public.catalog_event_seat_reservations(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments fk_ticket_seat_assignments_seat; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ticketing_admission_slot_seat_assignments
+    ADD CONSTRAINT fk_ticket_seat_assignments_seat FOREIGN KEY (event_seat_id) REFERENCES public.events_event_seats(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: ticketing_admission_slot_seat_assignments fk_ticket_seat_assignments_slot; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.ticketing_admission_slot_seat_assignments
+    ADD CONSTRAINT fk_ticket_seat_assignments_slot FOREIGN KEY (admission_slot_id) REFERENCES public.ticketing_admission_slots(id) ON DELETE RESTRICT;
+
+
+--
+-- Name: events_venue_seat_map_revisions fk_venue_map_revisions_creator; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_venue_seat_map_revisions
+    ADD CONSTRAINT fk_venue_map_revisions_creator FOREIGN KEY (created_by_id) REFERENCES public.core_users(id) ON DELETE SET NULL;
+
+
+--
+-- Name: events_venue_seat_map_revisions fk_venue_map_revisions_source_event; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.events_venue_seat_map_revisions
+    ADD CONSTRAINT fk_venue_map_revisions_source_event FOREIGN KEY (source_event_id) REFERENCES public.events_events(id) ON DELETE SET NULL;
+
+
+--
 -- Name: ticketing_ticket_suspensions ticketing_ticket_suspensions_ticket_event_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -16612,6 +17641,14 @@ ALTER TABLE ONLY public.ticketing_ticket_suspensions
 SET search_path TO "$user", public;
 
 INSERT INTO "schema_migrations" (version) VALUES
+('20261204100008'),
+('20261204100007'),
+('20261204100006'),
+('20261204100005'),
+('20261204100004'),
+('20261204100003'),
+('20261204100002'),
+('20261204100001'),
 ('20261013203620'),
 ('20261013090003'),
 ('20261013090002'),
