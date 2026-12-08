@@ -11,13 +11,15 @@ module Orders
       @clazz = Orders::Refund
       authorize Orders::Refund.new, :index?
       refunds = policy_scope(Orders::Refund)
-        .includes(payment: :order)
+        .includes({ payment: { order: :event } }, manual_tender: { order: :event })
         .order(created_at: :desc)
       render_success(data: refunds, serializer_options: { serializer: Orders::RefundSerializer })
     end
 
     def show
-      @refund = Orders::Refund.includes(payment: { order: :event }).find(params[:id])
+      @refund = Orders::Refund.includes(
+        { payment: { order: :event } }, manual_tender: { order: :event }
+      ).find(params[:id])
       authorize @refund, :show?
       render_success(data: @refund, serializer_options: { serializer: Orders::RefundSerializer })
     end
