@@ -14,6 +14,9 @@ class CreateEventsEventCancellations < ActiveRecord::Migration[8.1]
       t.integer     :total_payments_count,    null: false, default: 0
       t.integer     :resolved_payments_count, null: false, default: 0
       t.integer     :failed_payments_count,   null: false, default: 0
+      t.integer     :total_manual_tenders_count,    null: false, default: 0
+      t.integer     :resolved_manual_tenders_count, null: false, default: 0
+      t.integer     :failed_manual_tenders_count,   null: false, default: 0
       t.timestamptz :initiated_at,       null: false
       t.timestamptz :refunds_started_at
       t.timestamptz :completed_at
@@ -45,11 +48,18 @@ class CreateEventsEventCancellations < ActiveRecord::Migration[8.1]
                          "resolved_payments_count + failed_payments_count <= total_payments_count",
                          name: "chk_events_event_cancellations_counters_within_total"
     add_check_constraint :events_event_cancellations,
+                         "total_manual_tenders_count >= 0 AND resolved_manual_tenders_count >= 0 AND " \
+                         "failed_manual_tenders_count >= 0 AND " \
+                         "resolved_manual_tenders_count + failed_manual_tenders_count <= total_manual_tenders_count",
+                         name: "chk_events_event_cancellations_manual_tender_counters"
+    add_check_constraint :events_event_cancellations,
                          "status <> 'completed' OR " \
-                         "resolved_payments_count + failed_payments_count = total_payments_count",
+                         "resolved_payments_count + failed_payments_count = total_payments_count AND " \
+                         "resolved_manual_tenders_count + failed_manual_tenders_count = total_manual_tenders_count",
                          name: "chk_events_event_cancellations_completed_counters"
     add_check_constraint :events_event_cancellations,
-                         "status <> 'partially_failed' OR failed_payments_count > 0",
+                         "status <> 'partially_failed' OR " \
+                         "failed_payments_count > 0 OR failed_manual_tenders_count > 0",
                          name: "chk_events_event_cancellations_partial_failure"
   end
 end
