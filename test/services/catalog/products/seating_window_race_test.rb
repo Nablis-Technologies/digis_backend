@@ -127,11 +127,11 @@ module Catalog
         assert_not (has_mapping && overlaps), "a mapped ticket product must not overlap another tier on that section"
         mapping_result = mapping_outcome.pop
         if has_mapping
-          assert_equal @baseline_sales_start, incoming_tier.sales_start_at
+          assert_equal @baseline_sales_start.to_time.floor(6).utc, incoming_tier.sales_start_at
           assert_equal :rejected, outcome_status
           assert_equal :mapped, mapping_result
         else
-          assert_equal @conflicting_sales_start, incoming_tier.sales_start_at
+          assert_equal @conflicting_sales_start.to_time.floor(6).utc, incoming_tier.sales_start_at
           assert_equal :rejected, mapping_result.first
         end
       ensure

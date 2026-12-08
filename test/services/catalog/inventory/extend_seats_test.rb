@@ -23,7 +23,7 @@ module Catalog
         )
 
         assert_predicate result, :success?, result.error&.message
-        assert_equal [ deadline ], result.value.map(&:expires_at).uniq
+        assert_equal [ deadline.to_time.floor(6).utc ], result.value.map(&:expires_at).uniq
 
         replay = ExtendSeats.call(
           reservation_group_ids: [ @seat_order_item.id ],
