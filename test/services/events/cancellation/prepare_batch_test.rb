@@ -85,7 +85,9 @@ module Events
         )
         @owner = core_users(:attendee)
         @manager = core_users(:super_admin)
-        @product = create_package_product(admissions_per_unit: 1, delegation_enabled: false, transferable: false)
+        @product = create_package_product(
+          admissions_per_unit: 1, delegation_enabled: false, transferable: false, assigned_seating: false
+        )
         registration = create_confirmed_registration
         cancellation = initiate_cancellation
 

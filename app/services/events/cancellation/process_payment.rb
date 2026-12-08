@@ -91,8 +91,14 @@ module Events
           status: "active",
           current_acquisition_type: Ticketing::Ticket::PAID_ACQUISITION_TYPES
         ).order(:id).group_by(&:order_item_id)
+        issued_ticket_item_ids = Ticketing::Ticket.where(order_item_id: ticket_ids).distinct.pluck(:order_item_id)
         refunds = []
-        refundable_items(payment.order, tickets_by_item:, excluded_ticket_ids: chain_tickets.map(&:id)).each do |item, ticket|
+        refundable_items(
+          payment.order,
+          tickets_by_item:,
+          issued_ticket_item_ids:,
+          excluded_ticket_ids: chain_tickets.map(&:id)
+        ).each do |item, ticket|
           key = "event-cancellation-refund-#{@cancellation.id}-#{item.id}-#{ticket&.id || 'item'}"
           result = Orders::CreateItemRefund.call(
             payment:,
@@ -124,14 +130,16 @@ module Events
         Ticketing::Ticket.where(id: sale_ticket_ids).order(:id).to_a
       end
 
-      def refundable_items(order, tickets_by_item:, excluded_ticket_ids: [])
+      def refundable_items(order, tickets_by_item:, issued_ticket_item_ids:, excluded_ticket_ids: [])
         gift_order_item_ids = Orders::GiftPurchase.where(
           order_item_id: order.order_items.select(:id)
         ).pluck(:order_item_id).to_set
         order.order_items.flat_map do |item|
           if item.type_snapshot == "ticket"
             tickets = tickets_by_item.fetch(item.id, [])
-            next [ [ item, nil ] ] if tickets.empty? && gift_order_item_ids.include?(item.id)
+            may_refund_without_ticket = gift_order_item_ids.include?(item.id) ||
+              !issued_ticket_item_ids.include?(item.id)
+            next [ [ item, nil ] ] if tickets.empty? && may_refund_without_ticket
 
             tickets.filter_map do |ticket|
               next if excluded_ticket_ids.include?(ticket.id)
@@ -202,23 +210,8 @@ module Events
             next_retry_at:,
             resolved_at: status == "resolved" ? (@now) : nil
           )
-          resolved = cancellation.payment_snapshots.where(status: "resolved").count
-          failed = cancellation.payment_snapshots.where(status: "failed").count
-          failed += cancellation.payment_snapshots.where(status: "pending")
-            .where.not(last_error: nil).count
-          final_status = if resolved == cancellation.total_payments_count
-            "completed"
-          elsif failed.positive?
-            "partially_failed"
-          else
-            "processing"
-          end
-          cancellation.update!(
-            status: final_status,
-            resolved_payments_count: resolved,
-            failed_payments_count: failed,
-            completed_at: final_status == "completed" ? (cancellation.completed_at || @now) : nil
-          )
+          progress = Events::Cancellation::RefreshProgress.call(cancellation:, at: @now)
+          raise progress.error if progress.failure?
           success(locked_snapshot)
         end
       end

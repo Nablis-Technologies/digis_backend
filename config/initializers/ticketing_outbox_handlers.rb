@@ -111,12 +111,20 @@ end
       Ticketing::ApplyDateRefund.call(refund:)
     elsif event_type == "orders.refund.succeeded" && refund_item&.ticket_id
       Ticketing::CancelPaidPackage.call(ticket: refund_item.ticket, refund:)
+    elsif event_type == "orders.refund.succeeded" && refund_item && refund.event_cancellation_id.present?
+      Ticketing::AdmissionSlotSeatAssignments::Release.call(refund_item:, at: Time.current)
     elsif event_type == "orders.refund.failed" && refund_item&.event_date_id
       Ticketing::RestoreFailedDateRefund.call(refund:)
     else
       Core::BaseService::Result.success(refund)
     end
     raise result.error if result.failure?
+    if event_type == "orders.refund.succeeded" && refund_item&.ticket_id
+      seat_release = Ticketing::AdmissionSlotSeatAssignments::Release.call(
+        refund_item:, at: Time.current
+      )
+      raise seat_release.error if seat_release.failure?
+    end
     result
   end
 end
