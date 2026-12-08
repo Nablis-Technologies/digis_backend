@@ -15,7 +15,9 @@ module Ticketing
       MAX_BYTES = 512 * 1024 * 1024
       LEASE = 15.minutes
 
-      Row = Struct.new(:registration, :package_unit_number, :admission_position, :answers, keyword_init: true) do
+      Row = Struct.new(
+        :registration, :package_unit_number, :admission_position, :answers, :seat_assignments, keyword_init: true
+      ) do
         def answer_by_selector = answers
       end
 
@@ -108,11 +110,12 @@ module Ticketing
         row_count = 0
 
         registration_relation(export).find_in_batches(batch_size: BATCH_SIZE) do |registrations|
+          seats_by_slot = seat_assignments_by_slot(registrations)
           registrations.each do |registration|
             next unless matches_filters?(registration, export.filters)
 
             answers = answer_index(registration, export.data_cutoff_at)
-            rows_for(registration, export.row_mode, answers).each do |row|
+            rows_for(registration, export.row_mode, answers, seats_by_slot:).each do |row|
               row_count += 1
               raise TooLarge if row_count > MAX_ROWS
 
@@ -193,7 +196,7 @@ module Ticketing
         revision ? revision.answer : answer.answer
       end
 
-      def rows_for(registration, row_mode, answers)
+      def rows_for(registration, row_mode, answers, seats_by_slot: {})
         return [ Row.new(registration:, answers: answer_values_for(answers, nil, nil)) ] if row_mode == "registration"
 
         1.upto(registration.package_quantity).flat_map do |unit|
@@ -202,8 +205,26 @@ module Ticketing
               registration:,
               package_unit_number: unit,
               admission_position: position,
-              answers: answer_values_for(answers, unit, position)
+              answers: answer_values_for(answers, unit, position),
+              seat_assignments: seats_by_slot.fetch([ registration.id, unit, position ], [])
             )
+          end
+        end
+      end
+
+      def seat_assignments_by_slot(registrations)
+        tickets = Ticketing::Ticket.where(registration_id: registrations.map(&:id))
+          .includes(admission_slots: { seat_assignments: [ :event_date, :event_seat ] })
+          .order(:id).to_a
+        tickets.each_with_object({}) do |ticket, result|
+          ticket.admission_slots.each do |slot|
+            assignments = slot.seat_assignments.select(&:assigned?).map do |assignment|
+              seat = assignment.event_seat
+              date = assignment.event_date
+              { "event_date" => date.name, "section" => seat.section_key,
+                "row" => seat.row_label, "seat" => seat.seat_label }
+            end
+            result[[ ticket.registration_id, ticket.unit_number, slot.position ]] = assignments
           end
         end
       end
