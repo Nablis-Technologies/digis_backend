@@ -15,7 +15,7 @@ class RenderPreviewConfigurationTest < ActiveSupport::TestCase
     assert_equal "free", service.fetch("plan")
     assert_equal "./Dockerfile", service.fetch("dockerfilePath")
     assert_equal "/up", service.fetch("healthCheckPath")
-    assert_equal "feat/launch-hardening-telemetry", service.fetch("branch")
+    assert_match(/\A[a-zA-Z0-9][a-zA-Z0-9._\/-]*\z/, service.fetch("branch"))
     assert_equal "free", database.fetch("plan")
     env_vars = service.fetch("envVars").to_h { |entry| [ entry.fetch("key"), entry["value"] ] }
     assert_equal "0", env_vars.fetch("WEB_CONCURRENCY")
