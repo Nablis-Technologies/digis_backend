@@ -44,5 +44,15 @@ module Finance
       assert_predicate result, :success?, result.error&.message
       assert_empty Finance::LedgerEntry.where(payment_id: @payment.id)
     end
+
+    test "requires exactly one provider payment or manual tender source" do
+      missing = Finance::PostAcceptedSale.call
+      ambiguous = Finance::PostAcceptedSale.call(payment: @payment, manual_tender: Orders::ManualTender.new)
+
+      assert_predicate missing, :failure?
+      assert_equal "sale_source_invalid", missing.error.code
+      assert_predicate ambiguous, :failure?
+      assert_equal "sale_source_invalid", ambiguous.error.code
+    end
   end
 end
