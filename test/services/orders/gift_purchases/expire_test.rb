@@ -152,3 +152,84 @@ module Orders
     end
   end
 end
+
+module Orders
+  module GiftPurchases
+    class AssignedSeatGiftExpiryTest < ActiveSupport::TestCase
+      include Orders::GiftPurchaseTestHelpers
+      include Ticketing::ConsentTestHelpers
+
+      setup do
+        setup_gift_purchase_context(assigned_seating: true)
+      end
+
+      test "expires an unused assigned-seat gift and releases its committed seat" do
+        result = Expire.call(gift_purchase: @gift_purchase, at: @gift_purchase.expires_at)
+
+        assert_predicate result, :success?, result.error&.message
+        assert_equal "expired", @gift_purchase.reload.status
+        assert_empty Ticketing::AdmissionSlotSeatAssignment.where(
+          event_seat_reservation: Catalog::EventSeatReservation.find_by!(order_item: @gift_order_item)
+        )
+        assert_equal "released", Catalog::EventSeatReservation.find_by!(order_item: @gift_order_item).status
+      end
+
+      test "claimed gift expiry preserves the recipient seat assignment" do
+        _form, _version, question = create_required_gift_form
+        claim = Claim.call(
+          gift_purchase_id: @gift_purchase.id,
+          token: @gift_token,
+          submission: Ticketing::RegistrationSubmission.new(
+            package_quantity: 1,
+            selected_event_date_id: nil,
+            answers: [ { question_key: question.key, value: "Recipient" } ],
+            consents: []
+          ),
+          idempotency_key: "expire-assigned-seat-claimed-gift"
+        )
+        assert_predicate claim, :success?, claim.error&.message
+
+        result = Expire.call(gift_purchase: @gift_purchase, at: @gift_purchase.expires_at)
+
+        assert_predicate result, :success?, result.error&.message
+        assert_equal "active", claim.value.ticket.reload.status
+        assert_equal "assigned", Ticketing::AdmissionSlotSeatAssignment.sole.status
+        assert_equal "committed", Catalog::EventSeatReservation.sole.status
+      end
+
+      test "pending-consent gift expiry revokes its ticket and releases the seat" do
+        _buyer_document, buyer_version = create_consent_document(scope: "buyer", required: true)
+        _slot_document, _slot_version = create_consent_document(scope: "admission_slot", required: true)
+        claim = Claim.call(
+          gift_purchase_id: @gift_purchase.id,
+          token: @gift_token,
+          submission: Ticketing::RegistrationSubmission.new(
+            package_quantity: 1,
+            selected_event_date_id: nil,
+            answers: [],
+            consents: [ {
+              consent_document_version_id: buyer_version.id,
+              request_uuid: SecureRandom.uuid,
+              acceptance_method: "checkbox",
+              content_sha256: buyer_version.content_sha256,
+              idempotency_key: "assigned-gift-buyer-consent"
+            } ]
+          ),
+          idempotency_key: "expire-assigned-seat-pending-consent-gift"
+        )
+        assert_predicate claim, :success?, claim.error&.message
+        ticket = claim.value.ticket
+
+        expired = Expire.call(gift_purchase: @gift_purchase, at: @gift_purchase.expires_at)
+        event = Core::OutboxEvent.find_by!(event_type: "ticketing.gift_claim.expired", aggregate_id: @gift_registration.id)
+        dispatched = Core::Outbox::Dispatch.call(event_id: event.id)
+
+        assert_predicate expired, :success?, expired.error&.message
+        assert_predicate dispatched, :success?, dispatched.error&.message
+        assert_equal "void", ticket.reload.status
+        assert_equal "released", Ticketing::AdmissionSlotSeatAssignment.sole.status
+        assert_equal "released", Catalog::EventSeatReservation.sole.status
+      end
+    end
+  end
+end

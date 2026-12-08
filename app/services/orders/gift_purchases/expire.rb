@@ -67,6 +67,7 @@ module Orders
 
         release_purchase_limits!(gift, registration)
         registration.update!(status: "expired", next_action_snapshot: nil)
+        release_seat_reservations!(gift)
       end
 
       def publish_pending_claim_expiry!(gift, registration)
@@ -98,6 +99,15 @@ module Orders
           user: registration.user,
           reason: "expired",
           idempotency_key: "orders-gift-expired-#{gift.id}"
+        )
+        raise result.error if result.failure?
+      end
+
+      def release_seat_reservations!(gift)
+        result = Catalog::Inventory::ReleaseSeats.call(
+          reservation_group_id: gift.order_item_id,
+          include_committed: true,
+          at: @at
         )
         raise result.error if result.failure?
       end

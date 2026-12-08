@@ -7,9 +7,10 @@ module Orders
   # of the normal Ticketing issuance event, so a resale never creates a second
   # primary ticket.
   class FulfillOrder < Core::BaseService
-    def initialize(order:, payment:, idempotency_key: nil)
+    def initialize(order:, payment: nil, manual_tender: nil, idempotency_key: nil)
       @order = order
       @payment = payment
+      @manual_tender = manual_tender
       @idempotency_key = idempotency_key || default_idempotency_key
     end
 
@@ -24,8 +25,11 @@ module Orders
           next
         end
         return failure(fulfillment_error(:order_not_paid, code: "order_not_paid")) unless order.paid?
-        return failure(fulfillment_error(:order_not_paid, code: "order_not_paid")) if payment.nil? && !order.total_minor.zero?
+        return failure(fulfillment_error(:order_not_paid, code: "order_not_paid")) if
+          payment.nil? && manual_tender.nil? && !order.total_minor.zero?
         return failure(fulfillment_error(:order_not_paid, code: "order_not_paid")) if payment.nil? && order.sales_channel == "resale"
+        return failure(fulfillment_error(:order_not_paid, code: "order_not_paid")) if
+          manual_tender && (manual_tender.order_id != order.id || manual_tender.status != "accepted")
 
         if order.sales_channel == "resale"
           outcome = fulfill_resale_order(order)
@@ -54,9 +58,10 @@ module Orders
 
     private
 
-    attr_reader :order, :payment, :idempotency_key
+    attr_reader :order, :payment, :manual_tender, :idempotency_key
 
     def default_idempotency_key
+      return "orders-manual-tender-fulfilled-#{manual_tender.id}" if manual_tender
       return "orders-free-fulfilled-#{order.id}" if payment.nil?
 
       "orders-payment-fulfilled-#{payment.id}"
@@ -124,6 +129,7 @@ module Orders
         payload: {
           order_id: locked_order.id,
           payment_id: payment&.id,
+          manual_tender_id: manual_tender&.id,
           order_item_ids: items.map(&:id),
           gift_order_item_ids:,
           event_id: locked_order.event_id

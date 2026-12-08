@@ -91,6 +91,7 @@ module Ticketing
       def order_items
         Orders::OrderItem.includes(
           { order: :event },
+          :event_seat_reservations,
           { event_product: [ :ticket_type, { product_accesses: :event_date } ] },
           registration: [ :user, :consent_requirements ]
         ).where(id: @event.payload.fetch("order_item_ids")).lock.order(:id).to_a
