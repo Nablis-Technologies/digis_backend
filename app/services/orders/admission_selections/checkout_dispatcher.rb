@@ -40,6 +40,7 @@ module Orders
         result = Orders::BuildQuote.call(
           event: context.event,
           buyer: context.buyer,
+          sales_channel: context.sales_channel,
           items: quote_items,
           charge_currency: context.charge_currency,
           gift_registration_ids: gift_intents_by_line_key.values.map { |intent| intent.registration.id },
@@ -81,7 +82,12 @@ module Orders
           event: context.event,
           buyer: context.buyer,
           idempotency_key: order_idempotency_key,
+          sales_channel: context.sales_channel,
+          initiated_by: context.initiated_by,
           gift_intents_by_line_key: gift_intents_by_line_key,
+          seat_assignments_by_line_key: context.items.to_h do |item|
+            [ item.line_key, item.seat_assignments.map(&:to_h) ]
+          end,
           recovery_context: context
         )
         abort_with(result.error) if result.failure?

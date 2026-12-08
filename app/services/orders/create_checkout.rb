@@ -14,7 +14,7 @@ module Orders
     def initialize(
       quote:, event:, buyer:, idempotency_key:, sales_channel: nil,
       initiated_by: nil, replaces_order: nil, recovery_context: nil, at: nil,
-      gift_intents_by_line_key: {}
+      gift_intents_by_line_key: {}, seat_assignments_by_line_key: {}
     )
       @quote = quote
       @event = event
@@ -25,6 +25,7 @@ module Orders
       @replaces_order = replaces_order
       @recovery_context = recovery_context
       @gift_intents_by_line_key = gift_intents_by_line_key.to_h.transform_keys(&:to_s).freeze
+      @seat_assignments_by_line_key = normalize_seat_assignments(seat_assignments_by_line_key)
       @now = (at || Time.current).to_time.utc.change(usec: 0)
     rescue NoMethodError, ArgumentError => error
       @initialization_error = error
@@ -33,7 +34,8 @@ module Orders
     def call
       return failure(checkout_error(:invalid_checkout, code: "invalid_checkout")) if @initialization_error
       return failure(checkout_error(:invalid_checkout, code: "invalid_checkout")) unless quote.is_a?(Orders::Quote)
-      return failure(checkout_error(:invalid_gift_intent, code: "invalid_gift_intent")) unless valid_gift_line_mapping?
+      return failure(checkout_error(:invalid_gift_intent, code: "invalid_gift_intent")) unless
+        valid_checkout_line_mappings?
 
       prepare_idempotency!
       ActiveRecord::Base.transaction do
@@ -94,7 +96,8 @@ module Orders
         initiated_by_id: initiated_by&.id,
         replaces_order_id: replaces_order&.id,
         quote_signature: quote.signature,
-        gift_intents: gift_intent_fingerprints
+        gift_intents: gift_intent_fingerprints,
+        seat_assignments: seat_assignment_fingerprints
       )))
     end
 
@@ -115,11 +118,35 @@ module Orders
       end.sort_by { |attributes| attributes.fetch(:line_key) }
     end
 
-    def valid_gift_line_mapping?
+    def valid_checkout_line_mappings?
       quote_lines_by_key = quote.items.index_by(&:line_key)
       @gift_intents_by_line_key.all? do |line_key, intent|
         line = quote_lines_by_key[line_key]
         line && line.quantity == 1 && line.registration_id.to_s == intent.registration.id.to_s
+      end && @seat_assignments_by_line_key.all? do |line_key, assignments|
+        line = quote_lines_by_key[line_key]
+        line && assignments.is_a?(Array) && (line.type == "ticket" || assignments.empty?)
+      end
+    end
+
+    def normalize_seat_assignments(value)
+      value.to_h.transform_keys(&:to_s).each_with_object({}) do |(line_key, assignments), normalized|
+        raise ArgumentError unless assignments.is_a?(Array)
+
+        normalized[line_key] = assignments.map do |assignment|
+          attributes = assignment.respond_to?(:to_h) ? assignment.to_h.symbolize_keys : nil
+          raise ArgumentError unless attributes
+
+          attributes.slice(:event_date_id, :package_unit_number, :admission_position, :seat_id).freeze
+        end.freeze
+      end.freeze
+    end
+
+    def seat_assignment_fingerprints
+      @seat_assignments_by_line_key.sort.to_h do |line_key, assignments|
+        [ line_key, assignments.sort_by do |assignment|
+          [ assignment[:event_date_id].to_s, assignment[:package_unit_number], assignment[:admission_position] ]
+        end ]
       end
     end
 
@@ -253,7 +280,7 @@ module Orders
     def lock_product!(product_id)
       @locked_products ||= {}
       product = @locked_products[product_id.to_s] ||= begin
-        Catalog::EventProduct.includes(:ticket_type).lock.find(product_id).tap do |product|
+        Catalog::EventProduct.includes(:ticket_type, :product_accesses).lock.find(product_id).tap do |product|
           abort_with(checkout_error(:product_unavailable, code: "product_unavailable")) unless
             product.event_id == event.id && product.status == "active"
         end
@@ -347,6 +374,25 @@ module Orders
     end
 
     def reserve_inventory!(order, item_records)
+      prepared = item_records.to_h do |record|
+        quote_item = record.fetch(:quote_item)
+        item = record.fetch(:order_item)
+        line = Catalog::Inventory::Line.new(
+          product: record.fetch(:product),
+          event_date_ids: quote_item.event_date_ids,
+          venue_event_date_ids: quote_item.venue_event_date_ids,
+          package_quantity: item.quantity,
+          admissions_per_unit: item.admissions_per_unit_snapshot || 1
+        )
+        assignments = @seat_assignments_by_line_key.fetch(quote_item.line_key, [])
+        validation = Catalog::Inventory::ValidateSeatAssignments.call(product: record.fetch(:product), line:,
+          seat_assignments: assignments)
+        abort_with(validation.error) if validation.failure?
+        [ quote_item.line_key, assignments ]
+      end
+      seat_date_ids = prepared.values.flatten.map { |assignment| assignment.fetch(:event_date_id) }.uniq.sort
+      Events::EventDateSeatMap.lock_inventory!(seat_date_ids) if seat_date_ids.any?
+
       item_records.sort_by { |record| record[:product].id.to_s }.each do |record|
         item = record[:order_item]
         quote_item = record[:quote_item]
@@ -360,16 +406,28 @@ module Orders
           reservation_group_id: item.id,
           expires_at: order.expires_at
         )
-        next if result.success?
-
-        abort_with(
-          checkout_error(
-            :inventory_unavailable,
-            code: "inventory_unavailable",
-            status: :conflict,
-            errors: { quantity: [ result.error.message ] }
+        unless result.success?
+          abort_with(
+            checkout_error(
+              :inventory_unavailable,
+              code: "inventory_unavailable",
+              status: :conflict,
+              errors: { quantity: [ result.error.message ] }
+            )
           )
-        )
+        end
+
+        prepared.fetch(quote_item.line_key).group_by { |assignment| assignment.fetch(:event_date_id).to_s }
+          .sort.each do |event_date_id, seat_assignments|
+            seat_result = Catalog::Inventory::ReserveSeats.call(
+              reservation_group_id: item.id,
+              order_item: item,
+              event_date_id:,
+              seat_assignments:,
+              expires_at: order.expires_at
+            )
+            abort_with(seat_result.error) if seat_result.failure?
+          end
       end
     end
 
@@ -567,7 +625,9 @@ module Orders
     def commit_inventory!(item_records)
       item_records.each do |record|
         group_id = record[:order_item].id
-        next unless Catalog::InventoryReservation.by_group(group_id).exists? || Catalog::VenueCapacityReservation.by_group(group_id).exists?
+        next unless Catalog::InventoryReservation.by_group(group_id).exists? ||
+          Catalog::VenueCapacityReservation.by_group(group_id).exists? ||
+          Catalog::EventSeatReservation.by_group(group_id).exists?
 
         result = Catalog::Inventory::Commit.call(reservation_group_id: group_id)
         abort_with(checkout_error(:inventory_commit_failed, code: "inventory_commit_failed")) if result.failure?

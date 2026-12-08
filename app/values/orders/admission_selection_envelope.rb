@@ -10,10 +10,17 @@ module Orders
     PUBLIC_PROOF_FIELDS = %w[access_code invitation_token].freeze
     GIFT_FIELDS = %w[recipient_phone recipient_email note].freeze
     LINE_ID_FORMAT = /\A[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\z/.freeze
+    SEAT_ASSIGNMENT_FIELDS = %w[event_date_id package_unit_number admission_position seat_id].freeze
+
+    SeatAssignment = Data.define(:event_date_id, :package_unit_number, :admission_position, :seat_id) do
+      def [](key)
+        public_send(key)
+      end
+    end
 
     Item = Data.define(
       :event_product_id, :registration_id, :quantity, :selected_event_date_id, :event_date_ids,
-      :answers, :consents, :audience_proof, :gift, :line_id
+      :answers, :consents, :audience_proof, :gift, :line_id, :seat_assignments
     ) do
       def [](key)
         public_send(key)
@@ -81,8 +88,36 @@ module Orders
         consents: normalize_entries(attributes["consents"], Ticketing::RegistrationSubmission::CONSENT_FIELDS),
         audience_proof: immutable(proof.slice(*(public_payload ? PUBLIC_PROOF_FIELDS : INTERNAL_PROOF_FIELDS)).symbolize_keys),
         gift: normalize_gift(attributes["gift"]),
-        line_id: immutable(line_id)
+        line_id: immutable(line_id),
+        seat_assignments: normalize_seat_assignments(attributes["seat_assignments"])
       )
+    end
+
+    def normalize_seat_assignments(value)
+      return [].freeze if value.nil?
+      raise InvalidInput unless value.is_a?(Array)
+
+      assignments = value.map do |raw|
+        attributes = parameter_hash(raw)
+        raise InvalidInput unless attributes && attributes.keys.sort == SEAT_ASSIGNMENT_FIELDS.sort
+
+        event_date_id = attributes["event_date_id"].to_s.strip.downcase
+        seat_id = attributes["seat_id"].to_s.strip.downcase
+        package_unit_number = attributes["package_unit_number"]
+        admission_position = attributes["admission_position"]
+        valid_ids = LINE_ID_FORMAT.match?(event_date_id) && LINE_ID_FORMAT.match?(seat_id)
+        valid_coordinates = package_unit_number.is_a?(Integer) && package_unit_number.positive? &&
+          admission_position.is_a?(Integer) && admission_position.positive?
+        raise InvalidInput unless valid_ids && valid_coordinates
+
+        SeatAssignment.new(
+          event_date_id: immutable(event_date_id),
+          package_unit_number: immutable(package_unit_number),
+          admission_position: immutable(admission_position),
+          seat_id: immutable(seat_id)
+        )
+      end
+      assignments.freeze
     end
 
     def validate_line_ids!
