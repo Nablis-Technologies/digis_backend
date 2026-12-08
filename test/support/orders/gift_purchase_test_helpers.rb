@@ -2,9 +2,11 @@
 
 module Orders
   module GiftPurchaseTestHelpers
-    def setup_gift_purchase_context(note: "A private gift note", recipient_phone: "0911000178", recipient_email: nil)
+    def setup_gift_purchase_context(note: "A private gift note", recipient_phone: "0911000178", recipient_email: nil,
+      assigned_seating: false)
       @gift_event = events_events(:ready_listing)
       @event = @gift_event
+      @gift_assigned_seating = assigned_seating
       @gift_purchaser = core_users(:attendee)
       @gift_phone = recipient_phone
       @gift_email = recipient_email || "gift-recipient-#{recipient_phone.last(4)}@example.test"
@@ -12,7 +14,8 @@ module Orders
         name: "Gift test date #{SecureRandom.hex(3)}",
         starts_at: 3.days.from_now,
         ends_at: 3.days.from_now + 2.hours,
-        status: "scheduled"
+        status: "scheduled",
+        venue: assigned_seating ? events_venues(:main_hall) : nil
       )
       product_result = Catalog::Products::CreateDraft.call(
         event: @gift_event,
@@ -30,7 +33,11 @@ module Orders
       raise product_result.error if product_result.failure?
 
       @gift_product = product_result.value
-      @gift_product.product_accesses.create!(event_date: @gift_event_date, type: "venue")
+      if assigned_seating
+        configure_gift_seating!
+      else
+        @gift_product.product_accesses.create!(event_date: @gift_event_date, type: "venue")
+      end
       activation = Catalog::Products::Activate.call(product: @gift_product, actor: core_users(:super_admin))
       raise activation.error if activation.failure?
 
@@ -68,6 +75,7 @@ module Orders
         delivery_status: "pending",
         expires_at: intent.value.expires_at
       )
+      reserve_gift_seat! if assigned_seating
     end
 
     def create_required_gift_form
@@ -102,6 +110,50 @@ module Orders
     end
 
     private
+
+    def configure_gift_seating!
+      venue = events_venues(:main_hall)
+      revision = Events::VenueSeatMapRevision.create!(
+        venue:,
+        version: Events::VenueSeatMapRevision.where(venue:).maximum(:version).to_i + 1,
+        status: "published",
+        published_at: Time.current,
+        geometry: {
+          "shapes" => [],
+          "sections" => [ { "key" => "main", "label" => "Main" } ],
+          "seats" => [ { "key" => "gift-seat", "section_key" => "main", "row" => "A", "label" => "1",
+                         "x" => 100, "y" => 100 } ]
+        }
+      )
+      @gift_seat_map = Events::EventDateSeatMap.replace_snapshot!(event_date: @gift_event_date, revision:)
+      access = @gift_product.product_accesses.create!(
+        event_date: @gift_event_date, type: "venue", seating_mode: "assigned_seating"
+      )
+      Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+    end
+
+    def reserve_gift_seat!
+      @gift_seat = @gift_seat_map.event_seats.sole
+      reserved = Catalog::Inventory::ReserveSeats.call(
+        reservation_group_id: @gift_order_item.id,
+        order_item: @gift_order_item,
+        event_date_id: @gift_event_date.id,
+        seat_assignments: [ {
+          event_date_id: @gift_event_date.id,
+          package_unit_number: 1,
+          admission_position: 1,
+          seat_id: @gift_seat.id
+        } ],
+        expires_at: @gift_order.expires_at
+      )
+      raise reserved.error.message if reserved.failure?
+
+      committed = Catalog::Inventory::CommitSeats.call(reservation_group_id: @gift_order_item.id)
+      raise committed.error.message if committed.failure?
+
+      @gift_order.update!(status: "fulfilled", paid_at: Time.current)
+      @gift_order_item.update!(fulfillment_status: "fulfilled")
+    end
 
     def create_fulfilled_gift_order
       now = Time.current
@@ -143,9 +195,9 @@ module Orders
         exchange_rate: 1,
         discount_minor: 0,
         total_minor: 1_500,
-        fulfillment_status: "fulfilled"
+        fulfillment_status: @gift_assigned_seating ? "pending" : "fulfilled"
       )
-      order.update_columns(status: "fulfilled", paid_at: now)
+      order.update_columns(status: "fulfilled", paid_at: now) unless @gift_assigned_seating
       order
     end
   end

@@ -61,6 +61,7 @@ module ActiveSupport
       events_events: Events::Event,
       events_event_settings: Events::EventSetting,
       events_event_categories: Events::EventCategory,
+      events_venue_seat_map_revisions: Events::VenueSeatMapRevision,
       organizations_organizations: Organizations::Organization,
       organizations_memberships: Organizations::Membership,
     )

@@ -245,6 +245,16 @@ permissions << {
   description: I18n.t("orders.permissions.billing_refund_resolve_manual")
 }
 
+permissions << {
+  resource: "box_office.sale", action: "accept", namespace: "box_office",
+  description: I18n.t("box_office.permissions.sale_accept")
+}
+
+permissions << {
+  resource: "orders.manual_order_refund", action: "resolve", namespace: "orders",
+  description: I18n.t("orders.permissions.manual_order_refund_resolve")
+}
+
 permissions.concat([
   { resource: "messaging_credit_account", action: "index", namespace: "messaging", description: "View messaging credit balances" },
   { resource: "messaging_credit_account", action: "show", namespace: "messaging", description: "View a messaging credit account" },
@@ -303,6 +313,7 @@ admin_permissions = Core::Permission
   .where.not(resource: "permission", action: "destroy")
   .where.not(resource: "commercial", action: "break_glass")
   .where.not(resource: "billing_refund", action: "resolve_manual", namespace: "orders")
+  .where.not(resource: "orders.manual_order_refund", action: "resolve", namespace: "orders")
 admin_permissions.find_each do |perm|
   Core::RolePermission.find_or_create_by!(role: admin_role, permission: perm)
 end
@@ -331,6 +342,11 @@ organizer_export_permissions = Core::Permission.where(
 organizer_export_permissions.find_each do |perm|
   Core::RolePermission.find_or_create_by!(role: organizer_role, permission: perm)
 end
+
+box_office_sale_permission = Core::Permission.find_by!(
+  resource: "box_office.sale", action: "accept", namespace: "box_office"
+)
+Core::RolePermission.find_or_create_by!(role: organizer_role, permission: box_office_sale_permission)
 
 [
   [ "messaging_credit_account", %w[index show] ],
