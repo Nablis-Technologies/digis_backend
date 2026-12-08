@@ -44,14 +44,14 @@ module Catalog
         assert_equal 2, Catalog::EventSeatReservation.where(order_item: @order_item).count
       end
 
-      test "accepts expiry values with sub-microsecond precision from the persisted order" do
+      test "accepts expiry fractions that PostgreSQL truncates to the persisted microsecond" do
         persisted_expiry = @order.reload.expires_at
         result = reserve(
           assignments: [
             assignment("seat-1", package_unit_number: 1, admission_position: 1),
             assignment("seat-2", package_unit_number: 1, admission_position: 2)
           ],
-          expires_at: persisted_expiry + Rational(1, 10_000_000)
+          expires_at: persisted_expiry + Rational(793, 1_000_000_000)
         )
 
         assert result.success?, result.error&.message
