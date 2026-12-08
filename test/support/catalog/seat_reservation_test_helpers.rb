@@ -132,13 +132,42 @@ module Catalog
     end
 
     def reserve_seat_holds(assignments: seat_hold_assignments, event_date: @seat_date)
-      Catalog::Inventory::ReserveSeats.call(
+      result = Catalog::Inventory::ReserveSeats.call(
         reservation_group_id: @seat_order_item.id,
         order_item: @seat_order_item,
         event_date_id: event_date.id,
         seat_assignments: assignments,
         expires_at: @seat_expires_at
       )
+      warn seat_reservation_diagnostic(assignments:, event_date:) if
+        result.failure? && result.error.code == "seat_reservation_invalid"
+      result
+    end
+
+    def seat_reservation_diagnostic(assignments:, event_date:)
+      order_status, persisted_expiry = Orders::Order.where(id: @seat_order.id).pick(:status, :expires_at)
+      item_type, item_status, quantity, admissions = Orders::OrderItem.where(id: @seat_order_item.id)
+        .pick(:type_snapshot, :fulfillment_status, :quantity, :admissions_per_unit_snapshot)
+      request_expiry = @seat_expires_at&.to_time&.utc
+      canonical_request_expiry = request_expiry&.round(6)
+      canonical_persisted_expiry = persisted_expiry&.to_time&.utc&.round(6)
+      slots = assignments.map { |assignment| [ assignment.package_unit_number, assignment.admission_position ] }
+      "[seat-reservation-test-diagnostic] " + {
+        item_persisted: @seat_order_item.persisted?,
+        item_type:, item_status:, order_status:,
+        request_expiry: request_expiry&.iso8601(9),
+        persisted_expiry: persisted_expiry&.iso8601(9),
+        canonical_request_expiry: canonical_request_expiry&.iso8601(9),
+        canonical_persisted_expiry: canonical_persisted_expiry&.iso8601(9),
+        expiry_delta_ns: (persisted_expiry.to_time.to_r - request_expiry.to_r) * 1_000_000_000,
+        canonical_expiry_matches: canonical_request_expiry == canonical_persisted_expiry,
+        expiry_in_future: request_expiry && request_expiry > Time.current,
+        quantity:, admissions_per_unit: admissions,
+        assignment_count: assignments.length, slot_count: slots.uniq.length,
+        expected_slot_count: quantity.to_i * admissions.to_i,
+        dates_match: assignments.all? { |assignment| assignment.event_date_id.to_s == event_date.id.to_s },
+        unique_seat_count: assignments.map(&:seat_id).uniq.length
+      }.inspect
     end
 
     def issue_seated_ticket(unit_number: 1)
