@@ -1,0 +1,15 @@
+en:
+  events:
+    venue_seat_map_revision:
+      errors:
+        geometry_object: "must be an object"
+        geometry_keys: "contains unknown or missing keys"
+        geometry_arrays: "shapes, sections, and seats must be arrays"
+        map_size: "exceeds the supported map size"
+        invalid_shape: "contains an invalid primitive shape"
+        duplicate_section_keys: "contains duplicate section keys"
+        invalid_section: "contains an invalid section"
+        duplicate_seat_keys: "contains duplicate seat keys"
+        invalid_seat: "contains an invalid seat"
+        published_immutable: "published revisions are immutable"
+        published_timestamp_required: "must be present for published revisions"

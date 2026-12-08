@@ -1,0 +1,7 @@
+en:
+  events:
+    event_seat:
+      errors:
+        topology_immutable: "persisted seat identity and geometry are immutable"
+        direct_destroy_forbidden: "Seats can only be removed by replacing an unfrozen event-date snapshot."
+        features_allowlist: "must contain only aisle/accessibility boolean flags"
