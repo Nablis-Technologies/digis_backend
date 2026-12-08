@@ -132,13 +132,38 @@ module Catalog
     end
 
     def reserve_seat_holds(assignments: seat_hold_assignments, event_date: @seat_date)
-      Catalog::Inventory::ReserveSeats.call(
+      result = Catalog::Inventory::ReserveSeats.call(
         reservation_group_id: @seat_order_item.id,
         order_item: @seat_order_item,
         event_date_id: event_date.id,
         seat_assignments: assignments,
         expires_at: @seat_expires_at
       )
+      warn seat_reservation_diagnostic(assignments:, event_date:) if
+        result.failure? && result.error.code == "seat_reservation_invalid"
+      result
+    end
+
+    def seat_reservation_diagnostic(assignments:, event_date:)
+      order_status, order_expires_at = Orders::Order.where(id: @seat_order.id).pick(:status, :expires_at)
+      item_type, item_status, quantity, admissions = Orders::OrderItem.where(id: @seat_order_item.id)
+        .pick(:type_snapshot, :fulfillment_status, :quantity, :admissions_per_unit_snapshot)
+      slots = assignments.map { |assignment| [ assignment.package_unit_number, assignment.admission_position ] }
+      "[seat-reservation-test-diagnostic] " + {
+        item_persisted: @seat_order_item.persisted?,
+        item_type:,
+        item_status:,
+        order_status:,
+        order_expiry_matches: order_expires_at == @seat_expires_at,
+        expiry_in_future: @seat_expires_at > Time.current,
+        quantity:,
+        admissions_per_unit: admissions,
+        assignment_count: assignments.length,
+        slot_count: slots.uniq.length,
+        expected_slot_count: quantity.to_i * admissions.to_i,
+        dates_match: assignments.all? { |assignment| assignment.event_date_id.to_s == event_date.id.to_s },
+        unique_seat_count: assignments.map(&:seat_id).uniq.length
+      }.inspect
     end
 
     def issue_seated_ticket(unit_number: 1)
