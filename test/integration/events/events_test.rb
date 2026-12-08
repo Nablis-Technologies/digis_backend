@@ -272,8 +272,9 @@ class EventsEventsTest < ActionDispatch::IntegrationTest
     assert_equal event.organization_id, list_event["organization_id"]
     assert_equal event.organization.name, list_event.dig("organization", "name")
     assert_equal "Music", list_event.dig("categories", 0, "name")
-    assert_equal "Grand Palace", list_event.dig("event_dates", 0, "venue", "name")
-    assert_equal 5000, list_event.dig("event_dates", 0, "capacity", "limit")
+    opening_night = list_event.fetch("event_dates").find { |date| date.fetch("name") == "Opening night" }
+    assert_equal "Grand Palace", opening_night.dig("venue", "name")
+    assert_equal 5000, opening_night.dig("capacity", "limit")
     assert_equal 1, list_event.fetch("event_media").length
     assert_equal "cover", list_event.dig("event_media", 0, "type")
 

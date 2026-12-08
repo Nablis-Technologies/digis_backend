@@ -15,6 +15,7 @@ en:
         sales_channel_invalid: "The checkout sales channel is invalid"
         items_required: "At least one checkout item is required"
         admission_selection_invalid: "The admission selection is invalid"
+        seat_selection_requires_checkout: "Choose seats when completing checkout after the manual registration is approved"
         admission_selection_manual_approval_mixed: "A manually reviewed ticket must be selected on its own"
         phone_verification_required: "Verify this phone number before confirming a free admission"
         phone_verification_invalid: "The guest phone verification is invalid or expired"
