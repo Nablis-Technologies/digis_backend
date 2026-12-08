@@ -3,7 +3,7 @@ services:
     name: digis-backend-preview
     runtime: docker
     plan: free
-    branch: feat/launch-hardening-telemetry
+    branch: verify-backend-gaps-10
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /up
