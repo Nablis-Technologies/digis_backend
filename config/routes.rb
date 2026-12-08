@@ -90,6 +90,7 @@ Rails.application.routes.draw do
   get "public/events", to: "public/events#index", as: :public_events
   get "public/events/:slug/dates", to: "public/events#dates", as: :public_event_dates
   get "public/events/:slug", to: "public/events#show", as: :public_event
+  post "box_office/events/:event_id/sales", to: "box_office/sales#create"
   post "admin/orders/refunds/:id/resolve_manual",
     to: "admin/orders/refund_resolutions#resolve_manual"
 
@@ -118,7 +119,11 @@ Rails.application.routes.draw do
         post :revoke, on: :member
       end
       get :staff_roster, on: :member, to: "staff_rosters#show"
-      resources :event_dates, only: %i[index show create update destroy]
+      resources :event_dates, only: %i[index show create update destroy] do
+        resources :venue_seat_map_revisions, only: %i[index show create update] do
+          post :publish, on: :member
+        end
+      end
       resources :event_participants, only: %i[index show create update destroy]
       resources :access_zones, only: %i[index show create update destroy]
       resource :recurrence_rule, only: %i[show create update destroy] do
@@ -139,7 +144,14 @@ Rails.application.routes.draw do
     end
   end
 
+  patch "events/:event_id/event_dates/:event_date_id/seating", to: "catalog/event_date_seatings#update"
+  patch "events/:event_id/event_dates/:event_date_id/seats/:seat_id", to: "catalog/event_seats#update"
+
   get "public/events/:event_slug/products", to: "catalog/public_products#index"
+  get "public/events/:event_slug/event_dates/:event_date_id/seating",
+      to: "catalog/public/seat_maps#show"
+  get "public/events/:event_slug/event_dates/:event_date_id/seating/sections/:section_key/seats",
+      to: "catalog/public/seat_maps#seats"
   get "public/events/:event_slug/ticket_types/:ticket_type_id/consent_requirements",
       to: "ticketing/public_consent_requirements#index"
   get "public/events/:event_slug/ticket_types/:ticket_type_id/registration_schema",

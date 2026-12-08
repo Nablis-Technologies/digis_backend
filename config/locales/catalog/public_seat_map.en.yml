@@ -1,0 +1,9 @@
+en:
+  catalog:
+    public:
+      seat_map:
+        errors:
+          seat_map_unavailable: "Seat map is not available for this ticket offer."
+          seat_section_unavailable: "This section is not available for this ticket offer."
+          invalid_seat_cursor: "Seat-page cursor is invalid for this section."
+          invalid_seat_page_size: "Seat-page size must be a positive integer."
