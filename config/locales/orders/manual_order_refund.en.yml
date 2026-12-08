@@ -1,0 +1,8 @@
+en:
+  orders:
+    permissions:
+      manual_order_refund_resolve: "Resolve cash-sale refunds with repayment evidence"
+    refunds:
+      errors:
+        manual_refund_amount_mismatch: "Enter the exact cash refund amount and currency"
+        refund_not_in_manual_review: "This cash refund is not awaiting manual resolution"
