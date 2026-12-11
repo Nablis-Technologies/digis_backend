@@ -34,9 +34,17 @@ module Orders
         organizer_payment_ids = Orders::Payment.where(
           order_id: Orders::Order.where(event_id: organizer_event_ids).select(:id)
         ).select(:id)
+        buyer_manual_tender_ids = Orders::ManualTender.where(
+          order_id: Orders::Order.where(buyer_user_id: user.id).select(:id)
+        ).select(:id)
+        organizer_manual_tender_ids = Orders::ManualTender.where(
+          order_id: Orders::Order.where(event_id: organizer_event_ids).select(:id)
+        ).select(:id)
 
         scope.where(payment_id: buyer_payment_ids)
           .or(scope.where(payment_id: organizer_payment_ids))
+          .or(scope.where(manual_tender_id: buyer_manual_tender_ids))
+          .or(scope.where(manual_tender_id: organizer_manual_tender_ids))
           .distinct
       end
 
@@ -55,7 +63,7 @@ module Orders
     private
 
     def visible_to_requester?
-      return false unless record.payment&.order
+      return false unless refund_order
       return true if platform_admin?
       return true if buyer?
 
@@ -63,7 +71,7 @@ module Orders
     end
 
     def buyer?
-      record.payment.order.buyer_user_id == user&.id
+      refund_order.buyer_user_id == user&.id
     end
 
     def platform_admin?
@@ -71,10 +79,14 @@ module Orders
     end
 
     def managed_event?
-      event = record.payment.order.event
+      event = refund_order.event
       return false unless event
 
       Events::AuthorizationResolver.organization_admin_or_owner?(user, event)
+    end
+
+    def refund_order
+      record.payment&.order || record.manual_tender&.order
     end
   end
 end

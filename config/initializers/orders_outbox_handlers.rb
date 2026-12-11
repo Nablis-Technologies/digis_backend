@@ -21,6 +21,8 @@ Rails.application.config.x.outbox_handlers.register("orders.refund.created", pri
   refund = Orders::Refund.includes(refund_items: [ :ticket, :event_date ]).find(
     outbox_event.payload.fetch("refund_id")
   )
+  next outbox_event if refund.manual_tender_id.present?
+
   refund_item = refund.refund_items.one? ? refund.refund_items.first : nil
   if refund_item&.event_date_id
     result = Ticketing::ApplyDateRefund.call(refund:)

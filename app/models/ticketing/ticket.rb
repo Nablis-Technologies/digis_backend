@@ -30,6 +30,9 @@ module Ticketing
     has_many :admission_slots,
              class_name: "Ticketing::AdmissionSlot",
              dependent: :restrict_with_exception
+    has_many :admission_slot_seat_assignments,
+             through: :admission_slots,
+             source: :seat_assignments
     has_many :credential_generations,
              class_name: "Ticketing::CredentialGeneration",
              dependent: :restrict_with_exception
@@ -86,7 +89,7 @@ module Ticketing
 
     def self.ransackable_associations(_auth_object = nil)
       %w[event event_product registration order_item owner_user current_credential_generation
-         admission_slots credential_generations credentials attendee_index_entries ticket_transfers
+         admission_slots admission_slot_seat_assignments credential_generations credentials attendee_index_entries ticket_transfers
          pending_ticket_transfer revocation
          ticket_suspensions stream_sessions]
     end

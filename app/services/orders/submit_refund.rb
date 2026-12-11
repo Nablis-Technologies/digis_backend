@@ -17,6 +17,8 @@ module Orders
     end
 
     def call
+      return success(refund) if refund.manual_tender_id.present?
+
       snapshot = load_snapshot
       return success(snapshot[:refund]) if snapshot[:skip]
 

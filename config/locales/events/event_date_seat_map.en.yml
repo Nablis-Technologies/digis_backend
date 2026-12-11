@@ -1,0 +1,11 @@
+en:
+  events:
+    event_date_seat_map:
+      errors:
+        freeze_timestamp_required: "A freeze timestamp is required."
+        frozen_immutable: "The frozen event-date seat map cannot be changed."
+        configuration_command_required: "Map status, date, and revision changes must use the seating configuration command."
+        direct_destroy_forbidden: "Seat-map snapshots cannot be destroyed directly."
+        revision_must_be_published: "must be published"
+        revision_invalid: "Venue seat map revision geometry is invalid."
+        venue_mismatch: "must belong to the event date's venue"

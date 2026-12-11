@@ -28,8 +28,9 @@ module Orders
 
         payment.update!(status: "succeeded", succeeded_at: payment.succeeded_at || now)
         if payment.accepted?
-          post_accepted_sale!(payment)
-          return success(payment)
+          acceptance = Orders::AcceptOrderSale.call(order:, payment:, at: now)
+          raise AcceptanceFailure, acceptance.error if acceptance.failure?
+          return success(payment.reload)
         end
 
         reason = rejection_reason(payment, order)
@@ -39,17 +40,8 @@ module Orders
           return success(payment)
         end
 
-        payment.update!(accepted_at: now)
-        order.update!(status: "paid", paid_at: now)
-        confirm_paid_registrations!(payment, order)
-        commit_reservations!(order)
-        commit_purchase_limits!(order)
-        apply_promotion!(order)
-        commit_subsidies!(order)
-
-        fulfillment = Orders::FulfillOrder.call(order:, payment:)
-        raise AcceptanceFailure, fulfillment.error if fulfillment.failure?
-        post_accepted_sale!(payment)
+        acceptance = Orders::AcceptOrderSale.call(order:, payment:, at: now)
+        raise AcceptanceFailure, acceptance.error if acceptance.failure?
 
         success(payment.reload)
       end
@@ -88,7 +80,11 @@ module Orders
       item_ids = Orders::OrderItem.where(order_id: locked_order.id).pluck(:id)
       inventory = Catalog::InventoryReservation.where(order_item_id: item_ids).to_a
       venue = Catalog::VenueCapacityReservation.where(order_item_id: item_ids).to_a
+      seats = Catalog::EventSeatReservation.where(order_item_id: item_ids).to_a
       reservations = inventory + venue
+      return false unless seats.all? do |reservation|
+        reservation.status == "held" && reservation.expires_at >= now
+      end
       return true if reservations.empty?
 
       reservations.all? do |reservation|
@@ -100,83 +96,6 @@ module Orders
           false
         end
       end
-    end
-
-    def commit_reservations!(locked_order)
-      item_ids = Orders::OrderItem.where(order_id: locked_order.id).pluck(:id)
-      group_ids = Catalog::InventoryReservation.where(order_item_id: item_ids).distinct.pluck(:reservation_group_id)
-      group_ids |= Catalog::VenueCapacityReservation.where(order_item_id: item_ids).distinct.pluck(:reservation_group_id)
-      group_ids.sort.each do |group_id|
-        result = Catalog::Inventory::Commit.call(reservation_group_id: group_id)
-        raise AcceptanceFailure, result.error if result.failure?
-      end
-    end
-
-    def confirm_paid_registrations!(locked_payment, locked_order)
-      items = Orders::OrderItem.includes(:gift_purchase, registration: :user)
-        .where(order_id: locked_order.id).order(:id).to_a
-      items.each do |item|
-        next if item.gift_purchase
-
-        registration = item.registration
-        next unless registration
-
-        result = Ticketing::Registrations::ConfirmPaid.call(
-          registration:, payment: locked_payment, at: now
-        )
-        raise AcceptanceFailure, result.error if result.failure?
-      end
-    end
-
-    def commit_purchase_limits!(locked_order)
-      items = Orders::OrderItem.includes(:gift_purchase, registration: :user)
-        .where(order_id: locked_order.id).order(:id).to_a
-      items.each do |item|
-        registration = item.registration
-        next unless registration
-        next unless Ticketing::PurchaseLimitAllocation.where(registration_id: registration.id, status: %w[reserved committed]).exists?
-
-        result = Ticketing::PurchaseLimits::Commit.call(
-          registration:, user: registration.user,
-          idempotency_key: "orders-purchase-limit-#{item.id}", at: now
-        )
-        raise AcceptanceFailure, result.error if result.failure?
-      end
-    end
-
-    def apply_promotion!(locked_order)
-      redemption = Orders::PromotionRedemption.lock.find_by(order_id: locked_order.id)
-      return unless redemption
-      return if redemption.applied?
-
-      raise AcceptanceFailure, promotion_error unless redemption.reserved? && redemption.expires_at >= now
-
-      redemption.update!(status: "applied", applied_at: now)
-    end
-
-    def commit_subsidies!(locked_order)
-      Commercial::SubsidyReservation.where(order_id: locked_order.id).order(:id).lock.to_a.each do |reservation|
-        result = Commercial::Subsidies::Commit.call(reservation:, at: now)
-        raise AcceptanceFailure, result.error if result.failure?
-      end
-    end
-
-    # Ledger posting stays inside the acceptance transaction so an accepted
-    # primary payment cannot commit without its immutable organizer facts.
-    # Resale economics are posted by Marketplace's seller ledger instead of
-    # creating a primary organizer sale ledger entry.
-    def post_accepted_sale!(locked_payment)
-      return success([]) if locked_payment.order.sales_channel == "resale"
-
-      result = Finance::PostAcceptedSale.call(payment: locked_payment, at: now)
-      raise AcceptanceFailure, result.error if result.failure?
-    end
-
-    def promotion_error
-      Core::BusinessError.new(
-        I18n.t("orders.payments.fulfillment.errors.promotion_reservation_invalid"),
-        code: "promotion_reservation_invalid", status: :conflict
-      )
     end
 
     class AcceptanceFailure < Core::Error

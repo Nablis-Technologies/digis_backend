@@ -1,0 +1,5 @@
+en:
+  catalog:
+    event_seat_reservation:
+      errors:
+        identity_immutable: "Seat reservation identity and slot coordinates cannot be changed."

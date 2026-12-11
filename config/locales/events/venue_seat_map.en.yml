@@ -1,0 +1,14 @@
+en:
+  events:
+    venue_seat_map:
+      errors:
+        unauthorized: "You are not authorized to manage this event's venue seat map."
+        event_date_not_found: "Event date was not found or has no venue."
+        revision_not_found: "Venue seat map revision was not found."
+        draft_required: "Only draft venue seat map revisions can be edited."
+        already_published: "This venue seat map revision is already published."
+        invalid_geometry: "Venue seat map geometry must be a JSON object."
+        invalid_idempotency_key: "A valid Idempotency-Key header is required."
+        idempotency_conflict: "This Idempotency-Key was already used for a different request."
+        idempotency_replay_missing: "The original venue seat map revision could not be found."
+        invalid: "Venue seat map revision is invalid."

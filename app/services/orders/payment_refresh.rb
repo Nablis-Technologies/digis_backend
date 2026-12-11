@@ -111,7 +111,7 @@ module Orders
         .includes(
           :event,
           :registration,
-          :admission_slots,
+          { admission_slots: { seat_assignments: [ :event_date, :event_seat ] } },
           :pending_ticket_transfer,
           { current_credential_generation: :credentials },
           { order_item: { order: :order_items } },

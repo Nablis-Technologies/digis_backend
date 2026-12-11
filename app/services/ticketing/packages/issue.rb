@@ -43,6 +43,12 @@ module Ticketing
           existing = @existing_ticket_checked ? @existing_ticket : find_existing_ticket
           if existing
             unless credential_reconciliation_needed?(existing, event)
+              assignment = assign_seats(existing, source)
+              if assignment.failure?
+                outcome = failure(assignment.error)
+                raise ActiveRecord::Rollback
+              end
+
               outcome = success(existing)
               next
             end
@@ -56,6 +62,12 @@ module Ticketing
             )
             if generation.failure?
               outcome = failure(generation.error)
+              raise ActiveRecord::Rollback
+            end
+
+            assignment = assign_seats(existing, source)
+            if assignment.failure?
+              outcome = failure(assignment.error)
               raise ActiveRecord::Rollback
             end
 
@@ -82,6 +94,12 @@ module Ticketing
           )
           if generation.failure?
             outcome = failure(generation.error)
+            raise ActiveRecord::Rollback
+          end
+
+          assignment = assign_seats(ticket, source)
+          if assignment.failure?
+            outcome = failure(assignment.error)
             raise ActiveRecord::Rollback
           end
 
@@ -120,11 +138,44 @@ module Ticketing
         @order_item.present? ^ @registration.present?
       end
 
+      def assign_seats(ticket, source)
+        return success([]) unless source.is_a?(Orders::OrderItem)
+        return success([]) if ticket.status.in?(%w[refunded void])
+
+        reservations = if source.association(:event_seat_reservations).loaded?
+          source.event_seat_reservations.any?
+        else
+          Catalog::EventSeatReservation.exists?(order_item_id: source.id)
+        end
+        return success([]) unless assigned_seating_access_for_purchased_dates?(source) || reservations
+
+        Ticketing::AdmissionSlotSeatAssignments::Assign.call(
+          ticket:, order_item: source, unit_number: @unit_number
+        )
+      end
+
+      def assigned_seating_access_for_purchased_dates?(source)
+        product = source.event_product
+        accesses = if product.association(:product_accesses).loaded?
+          product.product_accesses
+        else
+          Catalog::ProductAccess.where(event_product_id: product.id)
+        end
+        selected_date_id = if source.association(:registration).loaded?
+          source.registration&.selected_event_date_id
+        else
+          Ticketing::Registration.where(id: source.registration_id).pick(:selected_event_date_id)
+        end
+        accesses = accesses.select { |access| access.event_date_id.to_s == selected_date_id.to_s } if selected_date_id.present?
+        accesses.any? { |access| access.seating_mode == "assigned_seating" }
+      end
+
       def lock_source
         return @source if @source
 
         if @order_item
           Orders::OrderItem.lock.includes(
+            :event_seat_reservations,
             { order: :event },
             { event_product: [ :ticket_type, { product_accesses: :event_date } ] },
             registration: [ :user, :consent_requirements ]

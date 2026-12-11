@@ -43,6 +43,7 @@ module Ticketing
           review_deadline_at: 3.days.from_now,
           idempotency_key: "expire-gift-claim-suspension-#{SecureRandom.hex(4)}"
         ).value
+        @gift_purchase.update!(status: "expired", expired_at: @gift_purchase.expires_at)
 
         result = ExpireGiftClaim.call(
           registration_id: @gift_registration.id,

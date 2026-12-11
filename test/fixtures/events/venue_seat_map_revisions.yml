@@ -1,0 +1,14 @@
+published_red_hall:
+  id: 019e5f70-0001-7000-8000-000000000054
+  venue_id: 019e5f70-0001-7000-8000-000000000002
+  version: 1
+  status: published
+  geometry:
+    shapes: []
+    sections:
+      - key: main
+        label: Main
+    seats: []
+  published_at: <%= Time.current %>
+  created_at: <%= Time.current %>
+  updated_at: <%= Time.current %>

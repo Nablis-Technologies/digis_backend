@@ -20,16 +20,26 @@ module Orders
         end
       end
 
-      def initialize(event:, buyer: nil, selection:, idempotency_key:)
+      def initialize(event:, buyer: nil, selection:, idempotency_key:, sales_channel: "online",
+        initiated_by: nil, staff_attested: false)
         @event = event
         @buyer = buyer
+        @sales_channel = sales_channel.to_s.strip.downcase
+        @initiated_by = initiated_by
+        @staff_attested = staff_attested == true
         @selection = selection.to_h.symbolize_keys
         @envelope = AdmissionSelectionEnvelope.new(items: @selection[:items])
         @items = @envelope.items
         @charge_currency = @selection[:charge_currency].to_s.upcase
         @raw_idempotency_key = idempotency_key
         @guest = @selection[:guest] == true
-        @actor = @guest ? nil : buyer
+        @actor = if @guest
+          nil
+        elsif @staff_attested
+          @initiated_by
+        else
+          buyer
+        end
         @phone = @selection[:phone]
         @phone_confirmation = @selection[:phone_confirmation] == true
         @verification_token = @selection[:verification_token]
@@ -43,6 +53,8 @@ module Orders
 
       def call
         return failure(selection_error("admission_selection_invalid")) if @initialization_error
+        return failure(selection_error("walk_up_attestation_forbidden", status: :forbidden)) unless
+          valid_staff_attestation?
 
         prepare_request!
         resolve_promotion!
@@ -188,8 +200,30 @@ module Orders
           email: @email,
           full_name: @full_name,
           quoted_at:,
-          idempotency_key:
+          idempotency_key:,
+          sales_channel:,
+          initiated_by:,
+          staff_attested:
         )
+      end
+
+      def valid_staff_attestation?
+        return sales_channel == "online" && initiated_by.nil? unless staff_attested
+        return false unless sales_channel == "walk_up" && initiated_by
+
+        Events::AuthorizationResolver.can_accept_box_office_sale?(initiated_by, event)
+      end
+
+      def sales_channel
+        @sales_channel
+      end
+
+      def initiated_by
+        @initiated_by
+      end
+
+      def staff_attested
+        @staff_attested
       end
 
       def product_ids
@@ -236,6 +270,12 @@ module Orders
 
           line = inventory_check_line(item, product)
           abort_with(selection_error("event_date_unavailable", status: :unprocessable_entity)) unless line
+          if product.ticket?
+            seat_selection = Catalog::Inventory::ValidateSeatAssignments.call(
+              product:, line:, seat_assignments: item.seat_assignments
+            )
+            abort_with(seat_selection.error) if seat_selection.failure?
+          end
           @inventory_lines_by_line_key[item.line_key] = line
           next if offered_registration?(item, product)
 
@@ -455,6 +495,9 @@ module Orders
           guest_identity: guest_identity_digest,
           items: digest_items
         }
+        if sales_channel != "online" || initiated_by || staff_attested
+          payload.merge!(sales_channel:, initiated_by_id: initiated_by&.id, staff_attested:)
+        end
         Core::KeyedDigest.digest(
           namespace: "orders-admission-selection-request:#{event.id}",
           value: ActiveSupport::JSON.encode(canonical(payload))
@@ -466,6 +509,7 @@ module Orders
           attributes = item.to_h
           event_date_ids = attributes.delete(:event_date_ids)
           attributes[:event_date_ids] = event_date_ids if event_date_ids.present?
+          attributes[:seat_assignments] = item.seat_assignments.map(&:to_h)
           attributes
         end
       end

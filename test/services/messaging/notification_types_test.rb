@@ -45,6 +45,22 @@ module Messaging
       )
     end
 
+    test "cash refund notifications resolve the original payer without provider payment data" do
+      buyer = core_users(:attendee)
+      order = Struct.new(:id, :event_id, :buyer_user).new("order-cash", "event-cash", buyer)
+      tender = Struct.new(:order).new(order)
+      refund = Struct.new(:id, :payment, :manual_tender, :payment_id, :amount_minor, :currency)
+        .new("refund-cash", nil, tender, nil, 900, "ETB")
+      definition = Messaging::NotificationTypes.fetch("refund_succeeded")
+
+      assert_equal buyer, definition.recipient_for(source: refund)
+      assert_equal(
+        { "refund_id" => "refund-cash", "order_id" => "order-cash", "event_id" => "event-cash",
+          "amount_minor" => 900, "currency" => "ETB" },
+        definition.project(source: refund, payload: {})
+      )
+    end
+
     test "incoming transfer notifications are recipient-owned and in-app only" do
       event = Struct.new(:title).new("Chapa Test Event")
       product = Struct.new(:name).new("General Admission")

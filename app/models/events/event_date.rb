@@ -27,6 +27,19 @@ module Events
              class_name: "Orders::RefundItem",
              inverse_of: :event_date,
              dependent: :restrict_with_exception
+    has_many :event_date_seat_maps, class_name: "Events::EventDateSeatMap",
+             inverse_of: :event_date,
+             dependent: :destroy
+    has_many :event_seat_reservations, class_name: "Catalog::EventSeatReservation",
+             inverse_of: :event_date, dependent: :restrict_with_exception
+    has_many :admission_slot_seat_assignments,
+             class_name: "Ticketing::AdmissionSlotSeatAssignment",
+             inverse_of: :event_date,
+             dependent: :restrict_with_exception
+    has_one :active_event_date_seat_map,
+            -> { active },
+            class_name: "Events::EventDateSeatMap",
+            inverse_of: :event_date
 
     # Creation and deletion change the offline schedule. Ordinary reschedules
     # use the explicit group command and bump once per group, so updates are
@@ -53,7 +66,7 @@ module Events
     end
 
     def self.ransackable_associations(_auth_object = nil)
-      %w[event venue]
+      %w[event venue admission_slot_seat_assignments]
     end
 
     private

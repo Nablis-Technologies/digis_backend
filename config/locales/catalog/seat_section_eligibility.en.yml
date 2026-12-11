@@ -1,0 +1,7 @@
+en:
+  catalog:
+    seat_section_eligibility:
+      errors:
+        event_date_required: "An event date must be persisted before checking seat eligibility."
+        mapping_invalid: "The section-to-ticket mapping is invalid for this event date."
+        product_window_overlap: "Ticket sale windows overlap for the same seat section."

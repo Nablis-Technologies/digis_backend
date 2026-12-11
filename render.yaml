@@ -3,7 +3,7 @@ services:
     name: digis-backend-preview
     runtime: docker
     plan: free
-    branch: feat/launch-hardening-telemetry
+    branch: verify-backend-gaps-10
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /up
@@ -15,6 +15,10 @@ services:
       - key: DIGIS_SEED_PROFILE
         value: preview
       - key: RENDER_PREVIEW_DATABASE_URL
+        fromDatabase:
+          name: digis-backend-preview-db
+          property: connectionString
+      - key: DATABASE_URL
         fromDatabase:
           name: digis-backend-preview-db
           property: connectionString

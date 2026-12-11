@@ -27,6 +27,7 @@ en:
         registration_not_confirmable: "This registration cannot be confirmed"
         complimentary_unauthorized: "Only an authorized event manager may issue complimentary tickets"
         complimentary_reason_invalid: "A valid complimentary issuance reason is required"
+        complimentary_assigned_seating_unsupported: "Complimentary tickets are not yet available for assigned-seat dates"
         package_quantity_invalid: "Package quantity must be positive"
         audience_proof_release_inconsistent: "Audience proof usage cannot be safely restored"
         audience_proof_unavailable: "The audience proof is no longer available for this registration"

@@ -127,24 +127,38 @@ module Marketplace
       payments = payment_scope.order(:id).lock.to_a
       payments_by_id = payments.index_by(&:id)
       payments_by_order = payments.group_by(&:order_id)
+      manual_tenders = Orders::ManualTender.where(order_id: primary_order_ids).order(:id).lock.to_a
+      manual_tenders_by_order = manual_tenders.group_by(&:order_id)
       acquisitions.each do |acquisition|
         sale = acquisition[:sale]
         order_id = sale ? sale.buyer_order_id : acquisition[:item].order_id
-        payment = if sale
+        source = if sale
           payments_by_id[sale.accepted_payment_id]
         else
-          payments_by_order.fetch(order_id, []).max_by { |candidate| [ candidate.attempt_number, candidate.id ] }
+          order_payments = payments_by_order.fetch(order_id, [])
+          order_tenders = manual_tenders_by_order.fetch(order_id, [])
+          abort_with(:acquisition_payment_invalid) if order_payments.any? && order_tenders.any?
+
+          order_payments.max_by { |candidate| [ candidate.attempt_number, candidate.id ] } || order_tenders.first
         end
-        abort_with(:acquisition_payment_missing) unless payment
-        abort_with(:acquisition_payment_invalid) unless payment.order_id == order_id
-        acquisition[:payment] = payment
+        abort_with(:acquisition_payment_missing) unless source
+        abort_with(:acquisition_payment_invalid) unless source.order_id == order_id
+        acquisition[:source] = source
       end
 
-      payment_ids = acquisitions.map { |acquisition| acquisition.fetch(:payment).id }.uniq
+      payment_ids = acquisitions.filter_map do |acquisition|
+        source = acquisition.fetch(:source)
+        source.id if source.is_a?(Orders::Payment)
+      end.uniq
+      manual_tender_ids = acquisitions.filter_map do |acquisition|
+        source = acquisition.fetch(:source)
+        source.id if source.is_a?(Orders::ManualTender)
+      end.uniq
       locked_items = Orders::OrderItem.where(order_id: acquisitions.map { |acquisition| acquisition[:item].order_id }.uniq)
         .order(:id).lock.to_a
       locked_tickets = Ticketing::Ticket.where(order_item_id: locked_items.map(&:id)).order(:id).lock.to_a
-      prior_refunds = Orders::Refund.where(payment_id: payment_ids).order(:id).lock.to_a
+      prior_refunds = Orders::Refund.where(payment_id: payment_ids)
+        .or(Orders::Refund.where(manual_tender_id: manual_tender_ids)).order(:id).lock.to_a
       prior_items = Orders::RefundItem.where(refund_id: prior_refunds.map(&:id)).order(:id).lock.to_a
       locked_adjustments = Orders::OrderAdjustment.where(
         order_id: locked_items.map(&:order_id).uniq
@@ -152,11 +166,14 @@ module Marketplace
       locked_dates = event_date_id ? [ Events::EventDate.lock.find(event_date_id) ] : []
 
       acquisitions.each do |acquisition|
-        payment = acquisition.fetch(:payment)
+        source = acquisition.fetch(:source)
         item = acquisition.fetch(:item)
-        refunds = prior_refunds.select { |refund| refund.payment_id == payment.id }
+        refunds = prior_refunds.select do |refund|
+          source.is_a?(Orders::Payment) ? refund.payment_id == source.id : refund.manual_tender_id == source.id
+        end
         acquisition[:refund_scope] = {
-          payment:,
+          payment: source.is_a?(Orders::Payment) ? source : nil,
+          manual_tender: source.is_a?(Orders::ManualTender) ? source : nil,
           locked_items: locked_items.select { |candidate| candidate.order_id == item.order_id },
           locked_tickets: locked_tickets.select do |candidate|
             locked_items.any? { |locked_item| locked_item.id == candidate.order_item_id && locked_item.order_id == item.order_id }
@@ -173,10 +190,11 @@ module Marketplace
     def create_refund!(ticket:, acquisition:, event:, idempotency_key:)
       item = acquisition.fetch(:item)
       sale = acquisition[:sale]
-      payment = acquisition.fetch(:payment)
+      source = acquisition.fetch(:source)
       refund_key = "marketplace-acquisition-chain-refund-#{ticket.id}-#{item.id}"
       result = Orders::CreateItemRefund.call(
-        payment:,
+        payment: source.is_a?(Orders::Payment) ? source : nil,
+        manual_tender: source.is_a?(Orders::ManualTender) ? source : nil,
         order_item: item,
         ticket: sale ? nil : ticket,
         quantity: item.quantity,

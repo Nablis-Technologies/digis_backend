@@ -62,9 +62,22 @@ class CreateOrdersRefundItems < ActiveRecord::Migration[8.1]
         SELECT payments.order_id, orders.event_id, refunds.type
           INTO refund_order_id, refund_event_id, refund_type
         FROM orders_refunds AS refunds
-        JOIN orders_payments AS payments ON payments.id = refunds.payment_id
-        JOIN orders_orders AS orders ON orders.id = payments.order_id
+        LEFT JOIN orders_payments AS payments ON payments.id = refunds.payment_id
+        LEFT JOIN orders_orders AS orders ON orders.id = payments.order_id
         WHERE refunds.id = NEW.refund_id;
+
+        IF refund_order_id IS NULL THEN
+          -- The manual-tender source table is created later in development.
+          -- Dynamic SQL keeps this original trigger migration runnable while
+          -- resolving cash refunds once that source exists.
+          EXECUTE 'SELECT tenders.order_id, orders.event_id, refunds.type
+                   FROM orders_refunds AS refunds
+                   JOIN orders_manual_tenders AS tenders ON tenders.id = refunds.manual_tender_id
+                   JOIN orders_orders AS orders ON orders.id = tenders.order_id
+                   WHERE refunds.id = $1'
+            INTO refund_order_id, refund_event_id, refund_type
+            USING NEW.refund_id;
+        END IF;
 
         SELECT order_id, event_product_id, type_snapshot
           INTO item_order_id, item_product_id, item_product_type

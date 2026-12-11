@@ -5,6 +5,7 @@ require "test_helper"
 module Orders
   class RestartCheckoutTest < ActiveSupport::TestCase
     include Commercial::GovernanceTestHelpers
+    include Catalog::SeatReservationTestHelpers
 
     setup do
       @event = events_events(:draft_concert)
@@ -95,6 +96,74 @@ module Orders
       assert_equal "pending_payment", registration.reload.status
       assert_equal 1, access_code.reload.used_count
       assert_equal registration.id, replacement.value.order_items.sole.registration_id
+    end
+
+    test "restart releases old seat holds, reserves the replacement seats, and binds them to replay identity" do
+      @seat_buyer = core_users(:support)
+      setup_seat_checkout(
+        admissions_per_unit: 1, quantity: 1, seat_count: 2, create_order: false,
+        buyer: @seat_buyer, event: @event
+      )
+      registration = Ticketing::Registration.create!(
+        event: @event, ticket_type: @seat_product.ticket_type, user: @seat_buyer, created_by: @seat_buyer,
+        source: "self_service", identity_digest: SecureRandom.hex(32), package_quantity: 1,
+        admissions_per_unit_snapshot: 1, party_size: 1, status: "pending_payment",
+        next_action_snapshot: "requires_order", submitted_at: Time.current
+      )
+      quote_result = Orders::BuildQuote.call(
+        event: @event,
+        buyer: @seat_buyer,
+        items: [ {
+          product: @seat_product, quantity: 1,
+          registration_id: registration.id,
+          event_date_ids: [ @seat_date.id ], venue_event_date_ids: [ @seat_date.id ]
+        } ],
+        charge_currency: "ETB",
+        quoted_at: @quoted_at
+      )
+      assert_predicate quote_result, :success?, quote_result.error&.message
+      line_key = quote_result.value.items.sole.line_key
+      seats = @seat_map.event_seats.order(:seat_key).pluck(:id)
+      first_assignments = [ {
+        event_date_id: @seat_date.id, package_unit_number: 1, admission_position: 1, seat_id: seats.first
+      } ]
+      source = Orders::CreateCheckout.call(
+        quote: quote_result.value, event: @event, buyer: @seat_buyer,
+        idempotency_key: "assigned-seat-restart-source-#{SecureRandom.hex(3)}",
+        seat_assignments_by_line_key: { line_key => first_assignments }
+      )
+      assert_predicate source, :success?, source.error&.message
+      source_item = source.value.order_items.sole
+      restart_key = "assigned-seat-restart-#{SecureRandom.hex(4)}"
+
+      replacement = Orders::RestartCheckout.call(
+        old_order: source.value, buyer: @seat_buyer, quote: quote_result.value,
+        idempotency_key: restart_key,
+        seat_assignments_by_line_key: { line_key => first_assignments }
+      )
+
+      assert_predicate replacement, :success?, replacement.error&.message
+      assert_equal "cancelled", source.value.reload.status
+      assert_equal "released", Catalog::EventSeatReservation.by_group(source_item.id).sole.status
+      replacement_item = replacement.value.order_items.sole
+      assert_equal "held", Catalog::EventSeatReservation.by_group(replacement_item.id).sole.status
+
+      replay = Orders::RestartCheckout.call(
+        old_order: source.value.reload, buyer: @seat_buyer, quote: quote_result.value,
+        idempotency_key: restart_key,
+        seat_assignments_by_line_key: { line_key => first_assignments }
+      )
+      assert_predicate replay, :success?, replay.error&.message
+      assert_equal replacement.value.id, replay.value.id
+
+      different_assignments = [ first_assignments.first.merge(seat_id: seats.last) ]
+      conflict = Orders::RestartCheckout.call(
+        old_order: source.value.reload, buyer: @seat_buyer, quote: quote_result.value,
+        idempotency_key: restart_key,
+        seat_assignments_by_line_key: { line_key => different_assignments }
+      )
+      assert_predicate conflict, :failure?
+      assert_equal "idempotency_conflict", conflict.error.code
     end
 
     test "limits replacements to two per buyer and event in a rolling hour" do

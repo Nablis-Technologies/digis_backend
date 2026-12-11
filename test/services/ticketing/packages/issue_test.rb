@@ -6,6 +6,7 @@ module Ticketing
   module Packages
     class IssueTest < ActiveSupport::TestCase
       include ActiveJob::TestHelper
+      include Catalog::SeatReservationTestHelpers
 
       setup do
         create_messaging_policy
@@ -34,6 +35,106 @@ module Ticketing
         assert_equal 1, Core::OutboxEvent.where(
           aggregate_id: first.value.id, event_type: "ticketing.package_issued"
         ).count
+      end
+
+      test "assigns committed seats to admission slots in the issuance transaction" do
+        setup_seat_checkout(admissions_per_unit: 2, quantity: 1, seat_count: 2)
+        prepare_seat_order_for_fulfillment!
+        event = Core::Outbox::Publish.call(
+          topic: "orders",
+          event_type: "orders.payment.fulfilled",
+          aggregate: @seat_order,
+          payload: {
+            order_id: @seat_order.id,
+            order_item_ids: [ @seat_order_item.id ],
+            gift_order_item_ids: [],
+            event_id: @seat_event.id
+          },
+          idempotency_key: "seated-order-fulfilled-#{@seat_order.id}"
+        ).value
+
+        result = Ticketing::OutboxHandlers::OrderFulfilled.call(event:)
+
+        assert_predicate result, :success?, result.error&.message
+        ticket = Ticketing::Ticket.find_by!(order_item: @seat_order_item, unit_number: 1)
+        assignments = Ticketing::AdmissionSlotSeatAssignment.where(admission_slot: ticket.admission_slots)
+        assert_equal 2, assignments.count
+        assert_equal ticket.admission_slots.order(:position).pluck(:position),
+          assignments.joins(:admission_slot).order("ticketing_admission_slots.position")
+            .pluck("ticketing_admission_slots.position")
+        assert_equal %w[committed committed], Catalog::EventSeatReservation.where(
+          order_item: @seat_order_item
+        ).order(:admission_position).pluck(:status)
+      end
+
+      test "issues a GA date from a mixed seated product without requiring another date's seat" do
+        setup_seat_checkout(admissions_per_unit: 1, quantity: 1, seat_count: 1, create_order: false)
+        ticket_type = @seat_product.ticket_type
+        ticket_type.update!(date_selection: "choose_one")
+        ga_date = @seat_event.event_dates.create!(
+          starts_at: 3.days.from_now, ends_at: 3.days.from_now + 2.hours, status: "scheduled"
+        )
+        @seat_product.product_accesses.create!(
+          event_date: ga_date, type: "venue", seating_mode: "general_admission"
+        )
+        registration = Ticketing::Registration.create!(
+          event: @seat_event, ticket_type:, user: @buyer, created_by: @buyer,
+          source: "self_service", identity_digest: SecureRandom.hex(32),
+          package_quantity: 1, admissions_per_unit_snapshot: 1, party_size: 1,
+          selected_event_date: ga_date, status: "confirmed", submitted_at: Time.current,
+          confirmed_at: Time.current
+        )
+        order = Orders::Order.create!(
+          event: @seat_event, buyer_user: @buyer, sales_channel: "online", status: "draft",
+          charge_currency: "ETB", commercial_signature: "a" * 64,
+          subtotal_minor: 1_000, discount_minor: 0, subsidy_minor: 0, fee_minor: 0, tax_minor: 0,
+          adjustment_minor: 0, total_minor: 1_000, settlement_currency: "ETB",
+          settlement_total_minor: 1_000, exchange_rate: 1, exchange_rate_source: "same_currency",
+          exchange_rate_expires_at: 10.minutes.from_now, expires_at: 10.minutes.from_now,
+          idempotency_key_digest: SecureRandom.hex(32), creation_request_digest: SecureRandom.hex(32)
+        )
+        item = order.order_items.create!(
+          event_product: @seat_product, registration:, name_snapshot: @seat_product.name,
+          type_snapshot: "ticket", quantity: 1, admissions_per_unit_snapshot: 1,
+          base_currency: "ETB", base_unit_amount_minor: 1_000, charge_currency: "ETB",
+          charge_unit_amount_minor: 1_000, exchange_rate: 1, discount_minor: 0,
+          total_minor: 1_000, fulfillment_status: "pending"
+        )
+        order.update_columns(status: "fulfilled", paid_at: Time.current)
+        item.update_columns(fulfillment_status: "fulfilled")
+
+        result = Ticketing::Packages::Issue.call(order_item: item, unit_number: 1)
+
+        assert_predicate result, :success?, result.error&.message
+        assert_empty Ticketing::AdmissionSlotSeatAssignment.where(admission_slot_id: result.value.admission_slots)
+      end
+
+      test "assigns every reserved package unit and admission position through order fulfillment" do
+        setup_seat_checkout(admissions_per_unit: 2, quantity: 2, seat_count: 4)
+        prepare_seat_order_for_fulfillment!
+        event = Core::Outbox::Publish.call(
+          topic: "orders",
+          event_type: "orders.payment.fulfilled",
+          aggregate: @seat_order,
+          payload: {
+            order_id: @seat_order.id,
+            order_item_ids: [ @seat_order_item.id ],
+            gift_order_item_ids: [],
+            event_id: @seat_event.id
+          },
+          idempotency_key: "seated-multi-unit-fulfilled-#{@seat_order.id}"
+        ).value
+
+        result = Prosopite.pause do
+          Ticketing::OutboxHandlers::OrderFulfilled.call(event:)
+        end
+
+        assert_predicate result, :success?, result.error&.message
+        tickets = Ticketing::Ticket.where(order_item: @seat_order_item).order(:unit_number).to_a
+        assert_equal [ 1, 2 ], tickets.map(&:unit_number)
+        assignments = Ticketing::AdmissionSlotSeatAssignment.joins(:event_seat_reservation, :admission_slot)
+          .where(ticketing_admission_slots: { ticket_id: tickets.map(&:id) })
+        assert_equal({ 1 => 2, 2 => 2 }, assignments.group("catalog_event_seat_reservations.package_unit_number").count)
       end
 
       test "issues a confirmed registration as a free package" do

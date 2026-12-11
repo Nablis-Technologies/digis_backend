@@ -142,6 +142,7 @@ module Orders
 
       inventory_reservations.each { |reservation| extend_inventory_reservation!(reservation, grace_deadline) }
       venue_reservations.each { |reservation| extend_inventory_reservation!(reservation, grace_deadline) }
+      extend_seat_reservations!(items, grace_deadline)
       extend_purchase_limits!(order, items, grace_deadline)
       extend_promotion!(order, grace_deadline)
       extend_subsidies!(order, grace_deadline)
@@ -151,6 +152,15 @@ module Orders
       return unless reservation.active?
 
       reservation.update!(status: "processing", expires_at: grace_deadline)
+    end
+
+    def extend_seat_reservations!(items, grace_deadline)
+      group_ids = Catalog::EventSeatReservation.where(order_item_id: items.map(&:id))
+        .distinct.order(:reservation_group_id).pluck(:reservation_group_id)
+      return if group_ids.empty?
+
+      result = Catalog::Inventory::ExtendSeats.call(reservation_group_ids: group_ids, expires_at: grace_deadline, at: now)
+      raise ReleaseFailure, result.error if result.failure?
     end
 
     def extend_purchase_limits!(order, items, grace_deadline)

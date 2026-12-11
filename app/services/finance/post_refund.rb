@@ -14,19 +14,28 @@ module Finance
 
     def call
       entry = ActiveRecord::Base.transaction do
-        refund = Orders::Refund.lock.find(@refund_id)
-        payment = Orders::Payment.lock.find(refund.payment_id)
-        next if payment.billing_payment?
+        source_ids = Orders::Refund.where(id: @refund_id).pick(:payment_id, :manual_tender_id)
+        raise ActiveRecord::RecordNotFound unless source_ids
 
-        order = Orders::Order.lock.find(payment.order_id)
+        if source_ids.last
+          source = Orders::ManualTender.lock.find(source_ids.last)
+          refund = Orders::Refund.lock.find(@refund_id)
+        else
+          refund = Orders::Refund.lock.find(@refund_id)
+          source = Orders::Payment.lock.find(refund.payment_id)
+        end
+        next if source.is_a?(Orders::Payment) && source.billing_payment?
+
+        order = Orders::Order.lock.find(source.order_id)
         event = Events::Event.lock.find(order.event_id)
-        next unless refund.status == "succeeded" && refund.type == "item_refund" && payment.accepted_at.present?
+        next unless refund.status == "succeeded" && refund.type == "item_refund" && source_accepted?(source)
 
         create_entry!(
           organization_id: event.organization_id,
           event_id: event.id,
           order_id: order.id,
-          payment_id: payment.id,
+          payment_id: source.is_a?(Orders::Payment) ? source.id : nil,
+          manual_tender_id: source.is_a?(Orders::ManualTender) ? source.id : nil,
           refund_id: refund.id,
           type: "refund",
           amount_minor: -convert_to_settlement(refund.amount_minor, order),
@@ -47,5 +56,13 @@ module Finance
     private
 
     attr_reader :at
+
+    def source_accepted?(source)
+      if source.is_a?(Orders::Payment)
+        source.accepted_at.present? && source.status == "succeeded"
+      else
+        source.status == "accepted" && source.accepted_at.present?
+      end
+    end
   end
 end

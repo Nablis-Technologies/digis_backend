@@ -35,6 +35,7 @@ require "digest"
             .find(@ticket_type.id)
           event = Events::Event.lock.find(ticket_type.event_product.event_id)
           halt("event_cancelled") if event.status == "cancelled"
+          halt("complimentary_assigned_seating_unsupported") if assigned_seating_required?(ticket_type)
           ticket_type.event_product.association(:event).target = event
           identity = unwrap(Core::PhoneIdentity::ResolveOrCreate.call(
             phone:,
@@ -105,6 +106,16 @@ require "digest"
 
       def authorized_actor?
         actor.present? && Events::AuthorizationResolver.can_manage_catalog?(actor, ticket_type.event)
+      end
+
+      def assigned_seating_required?(ticket_type)
+        accesses = Catalog::ProductAccess.where(
+          event_product_id: ticket_type.event_product_id,
+          type: "venue",
+          seating_mode: "assigned_seating"
+        )
+        accesses = accesses.where(event_date_id: selected_event_date_id) if selected_event_date_id.present?
+        accesses.exists?
       end
 
       def request_digest_for(key, identity_digest, ticket_type)

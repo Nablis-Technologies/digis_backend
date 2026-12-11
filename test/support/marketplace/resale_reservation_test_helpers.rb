@@ -8,8 +8,8 @@ module Marketplace
     include CommercialResaleTestHelpers
     include Ticketing::PackageWorkflowTestHelpers
 
-    def setup_resale_reservation_context
-      setup_package_workflow(admissions_per_unit: 3)
+    def setup_resale_reservation_context(assigned_seating: false, primary_sales_channel: "online")
+      setup_package_workflow(admissions_per_unit: 3, assigned_seating:, sales_channel: primary_sales_channel)
       setup_resale_commercial_terms
       configure_resale_policy
       @listing = activate_listing

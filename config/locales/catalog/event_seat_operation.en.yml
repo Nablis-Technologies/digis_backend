@@ -1,0 +1,12 @@
+en:
+  catalog:
+    event_seat_operation:
+      errors:
+        invalid_status: "Seat status must be available or blocked."
+        seat_status_reason_required: "Provide a short reason for changing the seat status."
+        unauthorized: "You are not authorized to manage seats for this event."
+        seat_not_found: "Event seat was not found."
+        seat_has_active_reservation: "A held or sold seat cannot be blocked or reopened."
+        invalid_idempotency_key: "A valid Idempotency-Key header is required."
+        idempotency_conflict: "This Idempotency-Key was already used for a different seat operation."
+        invalid: "Seat status could not be updated."

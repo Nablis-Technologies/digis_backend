@@ -2,20 +2,22 @@
 
 module Ticketing
   module PackageWorkflowTestHelpers
-    def setup_package_workflow(admissions_per_unit: 3, delegation_enabled: true, transferable: true)
+    def setup_package_workflow(admissions_per_unit: 3, delegation_enabled: true, transferable: true,
+      assigned_seating: false, sales_channel: "online")
       @event = events_events(:ready_listing)
       @owner = core_users(:attendee)
       @recipient = core_users(:core_admin)
       @other_user = core_users(:support)
       @manager = core_users(:super_admin)
-      @product = create_package_product(admissions_per_unit:, delegation_enabled:, transferable:)
+      @assigned_seating = assigned_seating
+      @product = create_package_product(admissions_per_unit:, delegation_enabled:, transferable:, assigned_seating:)
       @registration = create_confirmed_registration
-      @ticket = create_issued_ticket
+      @ticket = create_issued_ticket(sales_channel:)
     end
 
     private
 
-    def create_package_product(admissions_per_unit:, delegation_enabled:, transferable:)
+    def create_package_product(admissions_per_unit:, delegation_enabled:, transferable:, assigned_seating: false)
       product = Catalog::Products::CreateDraft.call(
         event: @event,
         actor: @manager,
@@ -33,9 +35,44 @@ module Ticketing
       event_date = @event.event_dates.create!(
         starts_at: 2.days.from_now,
         ends_at: 2.days.from_now + 4.hours,
-        status: "scheduled"
+        status: "scheduled",
+        venue: assigned_seating ? events_venues(:main_hall) : nil
       )
-      product.product_accesses.create!(event_date:, type: "venue", usage_limit: 1)
+      if assigned_seating
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: event_date.venue,
+          version: Events::VenueSeatMapRevision.where(venue: event_date.venue).maximum(:version).to_i + 1,
+          status: "published",
+          published_at: Time.current,
+          geometry: {
+            "shapes" => [],
+            "sections" => [ { "key" => "main", "label" => "Main" } ],
+            "seats" => admissions_per_unit.times.map do |index|
+              { "key" => "seat-#{index + 1}", "section_key" => "main", "row" => "A",
+                "label" => (index + 1).to_s, "x" => 100 + index, "y" => 100 }
+            end
+          }
+        )
+        @seat_map = Events::EventDateSeatMap.replace_snapshot!(event_date:, revision:)
+        access = product.product_accesses.create!(event_date:, type: "venue", usage_limit: 1,
+          seating_mode: "assigned_seating")
+        Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+        Catalog::ProductPrice.create!(
+          event_product: product,
+          type: "base",
+          currency: "ETB",
+          amount_minor: 3_000,
+          active_from: 1.hour.ago
+        )
+        activated = Catalog::Products::Activate.call(product:, actor: @manager)
+        raise activated.error.message if activated.failure?
+
+        product = activated.value
+        @seat_access = access
+      else
+        product.product_accesses.create!(event_date:, type: "venue", usage_limit: 1)
+      end
+      @seat_date = event_date if assigned_seating
       product
     end
 
@@ -78,13 +115,13 @@ module Ticketing
       Ticketing::Registration.find(values.fetch("id"))
     end
 
-    def create_issued_ticket
+    def create_issued_ticket(sales_channel: "online")
       order_id = SecureRandom.uuid
       order_attributes = {
           id: order_id,
           event_id: @event.id,
           buyer_user_id: @owner.id,
-          sales_channel: "online",
+          sales_channel:,
           status: "draft",
           charge_currency: "ETB",
           subtotal_minor: 3_000,
@@ -126,8 +163,24 @@ module Ticketing
         exchange_rate: 1,
         discount_minor: 0,
         total_minor: 3_000,
-        fulfillment_status: "fulfilled"
+        fulfillment_status: @assigned_seating ? "pending" : "fulfilled"
       )
+      if @assigned_seating
+        seat_ids = @seat_map.event_seats.order(:seat_key).pluck(:id)
+        reserved = Catalog::Inventory::ReserveSeats.call(
+          reservation_group_id: item.id,
+          order_item: item,
+          event_date_id: @seat_date.id,
+          seat_assignments: seat_ids.first(@product.ticket_type.admissions_per_unit).each_with_index.map do |seat_id, index|
+            { event_date_id: @seat_date.id, package_unit_number: 1, admission_position: index + 1, seat_id: }
+          end,
+          expires_at: order.expires_at
+        )
+        raise reserved.error.message if reserved.failure?
+        committed = Catalog::Inventory::CommitSeats.call(reservation_group_id: item.id)
+        raise committed.error.message if committed.failure?
+        item.update!(fulfillment_status: "fulfilled")
+      end
       order.update_columns(status: "fulfilled", paid_at: Time.current)
 
       Ticketing::Packages::Issue.call(order_item: item, unit_number: 1).value

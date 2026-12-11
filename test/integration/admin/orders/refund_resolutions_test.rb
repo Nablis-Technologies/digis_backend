@@ -7,6 +7,9 @@ module Admin
   module Orders
     class RefundResolutionsTest < ActionDispatch::IntegrationTest
       include Core::AuthTestHelpers
+      include ::Commercial::GovernanceTestHelpers
+      include ::Events::CancellationTestHelpers
+      include ::BoxOffice::SalesTestHelpers
 
       setup do
         event = events_events(:ready_listing)
@@ -78,6 +81,43 @@ module Admin
         assert_not data.key?("manual_evidence_reference")
         assert_not data.key?("manual_resolution_reason")
         assert_equal 1, Core::OutboxEvent.where(event_type: "orders.refund.succeeded", aggregate: @refund).count
+      end
+
+      test "resolves an event-cancellation cash refund with exact amount and evidence" do
+        @event = events_events(:ready_listing)
+        setup_box_office_sale_context
+        sale = box_office_sale(
+          tender: { type: "cash", tendered_minor: 1_000 },
+          key: "admin-cash-refund-#{SecureRandom.hex(4)}"
+        )
+        assert_predicate sale, :success?, sale.error&.message
+        tender = sale.value.manual_tender
+        cancellation_result = ::Events::Cancellation::Initiate.call(
+          event: @event,
+          actor: @actor,
+          attendee_reason: "The event will not proceed.",
+          idempotency_key: "admin-cash-cancellation-#{SecureRandom.hex(4)}"
+        )
+        assert_predicate cancellation_result, :success?, cancellation_result.error&.message
+        cancellation = cancellation_result.value
+        prepared = ::Events::Cancellation::PrepareBatch.call(cancellation:)
+        assert_predicate prepared, :success?, prepared.error&.message
+        processed = ::Events::Cancellation::ProcessManualTender.call(cancellation:)
+        assert_predicate processed, :success?, processed.error&.message
+        refund = ::Orders::Refund.find_by!(manual_tender: tender, event_cancellation: cancellation)
+
+        post "/admin/orders/refunds/#{refund.id}/resolve_manual",
+          params: { resolution: {
+            amount_minor: refund.amount_minor, currency: refund.currency,
+            reason: "Cash returned to original buyer", evidence_reference: "CASH-RETURN-9001"
+          } },
+          headers: admin_headers.merge("Idempotency-Key" => "admin-cash-refund-resolution"), as: :json
+
+        assert_response :success
+        assert_equal "succeeded", refund.reload.status
+        assert_equal "completed", cancellation.reload.status
+        assert_not response.parsed_body.dig("data").key?("manual_evidence_reference")
+        assert_equal 1, Finance::LedgerEntry.where(refund:, type: "refund").count
       end
     end
   end

@@ -65,4 +65,29 @@ module Marketplace
       @second_order.order_items.find_by!(resale_listing_id: @second_listing.id).id
     end
   end
+
+  class CancelCashAcquisitionChainValueTest < ActiveSupport::TestCase
+    include AcquisitionChainTestHelpers
+
+    setup do
+      setup_acquisition_chain_context(primary_tender: :cash)
+    end
+
+    test "event cancellation refunds a cash original acquisition and provider resale payers" do
+      result = CancelAcquisitionChainValue.call(
+        ticket: @ticket,
+        idempotency_key: "cancel-cash-acquisition-chain-#{@ticket.id}"
+      )
+
+      assert_predicate result, :success?, result.error&.message
+      refunds = Orders::Refund.includes(:manual_tender, :payment).order(:created_at, :id).to_a
+      assert_equal @primary_manual_tender.id, refunds.first.manual_tender_id
+      assert_nil refunds.first.payment_id
+      assert_equal [ @payment.id, @second_payment.id ], refunds.drop(1).map(&:payment_id)
+      assert_equal [ 3_000, 2_500, 2_000 ], refunds.map(&:amount_minor)
+      assert refunds.all? { |refund| refund.reason_code == "event_cancellation" }
+      assert_equal "cancelled", @first_sale.reload.status
+      assert_equal "cancelled", @second_sale.reload.status
+    end
+  end
 end

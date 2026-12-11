@@ -78,7 +78,8 @@ module Orders
       group_ids = items.flat_map do |item|
         inventory_ids = Catalog::InventoryReservation.where(order_item_id: item.id).distinct.pluck(:reservation_group_id)
         venue_ids = Catalog::VenueCapacityReservation.where(order_item_id: item.id).distinct.pluck(:reservation_group_id)
-        inventory_ids + venue_ids
+        seat_ids = Catalog::EventSeatReservation.where(order_item_id: item.id).distinct.pluck(:reservation_group_id)
+        inventory_ids + venue_ids + seat_ids
       end.uniq.sort
 
       group_ids.each do |group_id|

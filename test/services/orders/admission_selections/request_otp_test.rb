@@ -6,6 +6,7 @@ module Orders
   module AdmissionSelections
     class RequestOtpTest < ActiveSupport::TestCase
       include Commercial::GovernanceTestHelpers
+      include Catalog::SeatReservationTestHelpers
 
       setup do
         @event = events_events(:ready_listing)
@@ -62,6 +63,52 @@ module Orders
         assert_empty Ticketing::Registration.where(ticket_type: product.ticket_type)
         assert_empty Orders::Order.where(event: @event)
         assert_equal 0, product.inventories.sum(:held_count)
+      end
+
+      test "preflights assigned-seat OTP without reserving seats" do
+        setup_seat_checkout(admissions_per_unit: 1, quantity: 1, seat_count: 2, create_order: false)
+        seat = @seat_map.event_seats.order(:seat_key).first
+
+        result = RequestOtp.call(
+          event: @seat_event,
+          items: [ {
+            event_product_id: @seat_product.id,
+            quantity: 1,
+            seat_assignments: [ {
+              event_date_id: @seat_date.id,
+              package_unit_number: 1,
+              admission_position: 1,
+              seat_id: seat.id
+            } ]
+          } ],
+          charge_currency: "ETB",
+          phone: "+251911000084",
+          idempotency_key: "admission-otp-assigned-seat"
+        )
+
+        assert_predicate result, :success?, result.error&.message
+        assert_equal 1, @delivered_codes.length
+        assert_empty Orders::Order.where(event: @seat_event)
+        assert_empty Catalog::EventSeatReservation.where(event_seat: seat)
+        assert_nil @seat_map.reload.seat_inventory_frozen_at
+      end
+
+      test "rejects assigned-seat OTP when required slots are missing" do
+        setup_seat_checkout(admissions_per_unit: 1, quantity: 1, seat_count: 2, create_order: false)
+
+        result = RequestOtp.call(
+          event: @seat_event,
+          items: [ { event_product_id: @seat_product.id, quantity: 1, seat_assignments: [] } ],
+          charge_currency: "ETB",
+          phone: "+251911000085",
+          idempotency_key: "admission-otp-assigned-seat-missing"
+        )
+
+        assert_predicate result, :failure?
+        assert_equal "seat_selection_required", result.error.code
+        assert_empty @delivered_codes
+        assert_empty Orders::Order.where(event: @seat_event)
+        assert_empty Catalog::EventSeatReservation.all
       end
 
       test "preflights multiple gift lines for one product without checkout side effects" do

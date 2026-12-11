@@ -64,6 +64,33 @@ module Catalog
       assert product.ticket_type.persisted?
     end
 
+    test "mapped_ticket_sales_window_cannot_change_but_unmapped_window_can" do
+      date = @event.event_dates.create!(starts_at: 2.days.from_now, ends_at: 2.days.from_now + 2.hours,
+                                        venue: events_venues(:main_hall))
+      revision = Events::VenueSeatMapRevision.create!(venue: events_venues(:main_hall), version: 1,
+        status: "published", published_at: Time.current, geometry: { "shapes" => [], "sections" => [], "seats" => [] })
+      map = Events::EventDateSeatMap.create!(event_date: date, venue_seat_map_revision: revision)
+      map.event_seats.create!(seat_key: "a1", section_key: "main", row_label: "A", seat_label: "1", x: 1, y: 1)
+      start_at = 1.hour.from_now
+      product = Catalog::Products::CreateDraft.call(
+        event: @event, actor: core_users(:super_admin),
+        product_attributes: { name: "Mapped ticket", type: "ticket", sales_start_at: start_at,
+                              sales_end_at: 3.hours.from_now },
+        ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                  admissions_per_unit: 1 },
+        inventory_configuration: { mode: "unlimited" }
+      ).value
+      access = Catalog::ProductAccess.create!(event_product: product, event_date: date, type: "venue",
+        seating_mode: "assigned_seating")
+      mapping = Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+
+      assert_not product.update(sales_start_at: start_at - 30.minutes)
+      assert product.errors[:sales_start_at].present? || product.errors[:base].present?
+
+      mapping.destroy!
+      assert product.update(sales_start_at: start_at - 30.minutes), product.errors.full_messages.join(", ")
+    end
+
     private
 
     def create_ticket_product

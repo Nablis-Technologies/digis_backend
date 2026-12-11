@@ -11,6 +11,9 @@ module Events
 
     has_one_attached  :profile
     has_many_attached :photos
+    has_many :venue_seat_map_revisions, class_name: "Events::VenueSeatMapRevision",
+             inverse_of: :venue,
+             dependent: :restrict_with_exception
 
     validates :name, presence: true
     validates :followers_count, numericality: { greater_than_or_equal_to: 0 }

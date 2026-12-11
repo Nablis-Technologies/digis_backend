@@ -17,6 +17,8 @@ module Orders
 
     def call
       return failure(refund_error(:invalid_provider_result, code: "invalid_provider_result")) if @initialization_error
+      return failure(refund_error(:manual_refund_provider_not_allowed, code: "manual_refund_provider_not_allowed")) if
+        @refund.manual_tender_id.present?
       return failure(refund_error(:invalid_provider_result, code: "invalid_provider_result")) unless valid_fee_evidence?
 
       refund = ActiveRecord::Base.transaction do

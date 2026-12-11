@@ -146,4 +146,25 @@ module Marketplace
       assert_equal @buyer.id, @ticket.reload.owner_user_id
     end
   end
+
+  class AssignedSeatFulfillSaleTest < ActiveSupport::TestCase
+    include ResaleFulfillmentTestHelpers
+
+    setup { setup_resale_fulfillment_context(assigned_seating: true) }
+
+    test "resale preserves the seat assignment on the same durable admission slot" do
+      before = Ticketing::AdmissionSlotSeatAssignment.order(:admission_slot_id).pluck(:id)
+
+      result = FulfillSale.call(listing: @listing, order: @order, payment: @payment)
+
+      assert_predicate result, :success?, result.error&.errors&.inspect || result.error&.message
+      assignments = Ticketing::AdmissionSlotSeatAssignment.includes(:event_seat_reservation, admission_slot: :ticket)
+        .order(:admission_slot_id).to_a
+      assert_equal before, assignments.map(&:id)
+      assert assignments.all? { |assignment| assignment.admission_slot.ticket_id == @ticket.id }
+      assert assignments.all?(&:assigned?)
+      assert assignments.all? { |assignment| assignment.event_seat_reservation.committed? }
+      assert_equal @buyer.id, @ticket.reload.owner_user_id
+    end
+  end
 end

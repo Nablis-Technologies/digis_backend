@@ -55,6 +55,7 @@ module Ticketing
 
           ticket.reload
           ticket.update!(status: "void") unless ticket.status.in?(%w[void refunded])
+          release_gift_seat_assignment!(ticket)
           projection = dead_package_projection(ticket, event, generation)
           expire_suspensions!(ticket, projection)
           expire_consent_requirements!(registration)
@@ -100,6 +101,14 @@ module Ticketing
 
       def active_generation(ticket)
         Ticketing::CredentialGeneration.lock.find_by(ticket_id: ticket.id, status: "active")
+      end
+
+      def release_gift_seat_assignment!(ticket)
+        gift = Orders::GiftPurchase.find_by(order_item_id: ticket.order_item_id)
+        return unless gift
+
+        result = Ticketing::AdmissionSlotSeatAssignments::Release.call(gift_purchase: gift, at: @at)
+        raise result.error if result.failure?
       end
 
       def revoke_index_entries!(generation, event)

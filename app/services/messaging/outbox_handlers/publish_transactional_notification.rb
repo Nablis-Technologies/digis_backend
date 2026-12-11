@@ -71,7 +71,10 @@ module Messaging
         when "orders.payment.failed"
           Orders::Payment.includes(order: [ :buyer_user, :event ]).find(@event.payload.fetch("payment_id"))
         when /^orders\.refund\./
-          Orders::Refund.includes(payment: { order: [ :buyer_user, :event ] }).find(@event.payload.fetch("refund_id"))
+          Orders::Refund.includes(
+            { payment: { order: [ :buyer_user, :event ] } },
+            manual_tender: { order: [ :buyer_user, :event ] }
+          ).find(@event.payload.fetch("refund_id"))
         when "ticketing.package_issued", "ticketing.credential_generation_replaced"
           Ticketing::Ticket.includes(:owner_user, :event, :event_product).find(@event.payload.fetch("ticket_id"))
         when "ticketing.ticket_transfer.accepted"

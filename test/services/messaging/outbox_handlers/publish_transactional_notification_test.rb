@@ -198,6 +198,64 @@ module Messaging
         assert_predicate result, :success?, result.error&.message
         assert_empty Messaging::Notification.where(notification_type: "refund_succeeded")
       end
+
+      test "projects manual cash refunds to the original order buyer" do
+        order = Orders::Order.create!(
+          event: @event, buyer_user: @owner, sales_channel: "walk_up", status: "draft",
+          charge_currency: "ETB", commercial_signature: "a" * 64,
+          subtotal_minor: 900, discount_minor: 0, subsidy_minor: 0, fee_minor: 0,
+          tax_minor: 0, adjustment_minor: 0, total_minor: 900,
+          settlement_currency: "ETB", settlement_total_minor: 900, exchange_rate: 1,
+          exchange_rate_source: "same_currency", exchange_rate_expires_at: 10.minutes.from_now,
+          expires_at: 10.minutes.from_now, idempotency_key_digest: SecureRandom.hex(32),
+          creation_request_digest: SecureRandom.hex(32)
+        )
+        product = Catalog::EventProduct.create!(
+          event: @event, name: "Cash refund notification #{SecureRandom.hex(3)}", type: "merchandise",
+          status: "active", inventory_mode: "unlimited"
+        )
+        item = order.order_items.create!(
+          event_product: product, name_snapshot: product.name, type_snapshot: "merchandise", quantity: 1,
+          base_currency: "ETB", base_unit_amount_minor: 900, charge_currency: "ETB",
+          charge_unit_amount_minor: 900, exchange_rate: 1, discount_minor: 0,
+          total_minor: 900, fulfillment_status: "fulfilled"
+        )
+        order.update!(status: "pending_payment")
+        tender = Orders::ManualTender.create!(
+          order:, accepted_by: @owner, status: "accepted", tendered_minor: order.total_minor,
+          amount_due_minor: order.total_minor, received_minor: order.total_minor, change_minor: 0,
+          currency: order.charge_currency, idempotency_key_digest: SecureRandom.hex(32),
+          request_digest: SecureRandom.hex(32), accepted_at: Time.current
+        )
+        order.update!(status: "fulfilled", paid_at: Time.current)
+        refund = Orders::Refund.create!(
+          manual_tender: tender, type: "item_refund", idempotency_key: "cash-notification-#{SecureRandom.hex(4)}",
+          amount_minor: item.total_minor, currency: item.charge_currency, status: "succeeded",
+          reason_code: "legal_remedy"
+        )
+        Orders::RefundItem.create!(
+          refund:, order_item: item, quantity: 1,
+          subtotal_minor: item.total_minor, amount_minor: item.total_minor
+        )
+        event = Core::Outbox::Publish.call(
+          topic: "orders", event_type: "orders.refund.succeeded", aggregate: refund,
+          payload: { refund_id: refund.id, payment_id: nil, manual_tender_id: tender.id, status: "succeeded" },
+          idempotency_key: "cash-notification-event-#{refund.id}"
+        ).value
+        projected = nil
+        Messaging::PublishNotification.expects(:call).with do |attributes|
+          projected = attributes
+          attributes[:type] == "refund_succeeded" && attributes[:recipient] == order.buyer_user
+        end.returns(Core::BaseService::Result.success(:published))
+
+        result = PublishTransactionalNotification.call(event:)
+
+        assert_predicate result, :success?, result.error&.message
+        assert_equal order.id, projected.dig(:data, "order_id")
+        assert_equal order.event_id, projected.dig(:data, "event_id")
+        refute projected.fetch(:data).key?("payment_id")
+        refute projected.fetch(:data).key?("manual_tender_id")
+      end
     end
   end
 end

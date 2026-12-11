@@ -10,6 +10,7 @@ module Ticketing
         :answer_by_selector,
         :package_unit_number,
         :admission_position,
+        :seat_assignments,
         keyword_init: true
       )
 
@@ -54,6 +55,7 @@ module Ticketing
           "selected_event_date_id" => [ :event_manager, %w[registration admission] ],
           "package_unit_number" => [ :event_manager, [ "admission" ] ],
           "admission_position" => [ :event_manager, [ "admission" ] ],
+          "seat_assignments" => [ :event_manager, [ "admission" ] ],
           "registration_user_full_name" => [ "attendee_export.contact", %w[registration admission] ],
           "registration_user_email" => [ "attendee_export.contact", %w[registration admission] ],
           "registration_user_phone" => [ "attendee_export.contact", %w[registration admission] ]
@@ -76,13 +78,15 @@ module Ticketing
           registration: @registration,
           answer_by_selector: {},
           package_unit_number: 1,
-          admission_position: 1
+          admission_position: 1,
+          seat_assignments: [ { "event_date" => "Friday", "section" => "Main", "row" => "A", "seat" => "12" } ]
         )
         row_two = ExportRow.new(
           registration: @registration,
           answer_by_selector: {},
           package_unit_number: 2,
-          admission_position: 2
+          admission_position: 2,
+          seat_assignments: []
         )
         expected = {
           "registration_id" => @registration.id,
@@ -91,6 +95,7 @@ module Ticketing
           "selected_event_date_id" => @registration.selected_event_date_id,
           "package_unit_number" => 1,
           "admission_position" => 1,
+          "seat_assignments" => [ { "event_date" => "Friday", "section" => "Main", "row" => "A", "seat" => "12" } ],
           "registration_user_full_name" => "Aster Bekele",
           "registration_user_email" => @registration.user.email,
           "registration_user_phone" => @registration.user.phone

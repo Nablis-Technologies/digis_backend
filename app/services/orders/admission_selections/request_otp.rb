@@ -83,6 +83,12 @@ module Orders
             event_date_ids: item[:event_date_ids]
           )
           abort_with(selection_error("event_date_unavailable")) unless line
+          if product.ticket?
+            seat_selection = Catalog::Inventory::ValidateSeatAssignments.call(
+              product:, line:, seat_assignments: item.seat_assignments
+            )
+            abort_with(seat_selection.error) if seat_selection.failure?
+          end
           add_on_lines << line unless product.ticket?
           {
             product:,

@@ -9,8 +9,12 @@ module Catalog
     class Expire < Core::BaseService
       BATCH_SIZE = 100
 
+      def initialize(now: Time.current)
+        @now = now.to_time.utc
+      end
+
       def call
-        now = Time.current
+        now = @now
         candidate_group_ids(now).each_slice(BATCH_SIZE).sum do |group_ids|
           group_ids.sum { |group_id| expire_group(group_id, now:) }
         end.then { |count| success(count) }
@@ -31,22 +35,37 @@ module Catalog
           .where("expires_at < ?", now)
           .distinct
           .pluck(:reservation_group_id)
+        seat_groups = Catalog::EventSeatReservation.where(status: "held")
+          .where("expires_at < ?", now)
+          .distinct
+          .pluck(:reservation_group_id)
 
-        (inventory_groups + venue_groups).uniq.sort
+        (inventory_groups + venue_groups + seat_groups).uniq.sort
       end
 
       def expire_group(group_id, now:)
         ActiveRecord::Base.transaction do
-          group = ReservationGroupLock.acquire!(group_id)
-          reservations = group.reservations
-          next 0 if reservations.empty? || reservations.all?(&:expired?)
+          next 0 if protect_checkout_reservation?(group_id, now:)
 
-          unless reservations.all?(&:active?)
+          event_date_ids = SeatReservationLock.acquire!(group_id)
+          group = ReservationGroupLock.acquire!(group_id, event_date_ids:)
+          reservations = group.reservations
+          seat_reservations = Catalog::EventSeatReservation.by_group(group_id)
+            .order(:event_date_id, :event_seat_id).lock.to_a
+          next 0 if reservations.empty? && seat_reservations.empty?
+          next 0 if reservations.all? { |reservation| reservation.released? || reservation.expired? } &&
+            seat_reservations.all? { |reservation| reservation.released? || reservation.expired? }
+
+          if reservations.any? && !reservations.all?(&:active?)
             raise Core::Error, I18n.t(
               "catalog.inventory.errors.reservation_group_invalid_transition", target: "expired"
             )
           end
-          next 0 unless reservations.all? { |reservation| reservation.expires_at.present? && reservation.expires_at < now }
+          if seat_reservations.any? && !seat_reservations.all?(&:held?)
+            next 0
+          end
+          next 0 unless reservations.all? { |reservation| reservation.expires_at.present? && reservation.expires_at < now } &&
+            seat_reservations.all? { |reservation| reservation.expires_at.present? && reservation.expires_at < now }
 
           inventory_quantities = inventory_quantities(group.inventory_reservations)
           venue_quantities = venue_quantities(group.venue_reservations)
@@ -67,8 +86,32 @@ module Catalog
             reservation.update!(status: "expired", released_at: now)
           end
 
-          reservations.size
+          seat_result = ReleaseSeats.call(reservation_group_id: group_id, status: "expired", at: now)
+          raise seat_result.error if seat_result.failure?
+
+          reservations.size + seat_reservations.size
         end
+      end
+
+      def protect_checkout_reservation?(group_id, now:)
+        order_item_id = Catalog::EventSeatReservation.by_group(group_id).pick(:order_item_id) ||
+          Catalog::InventoryReservation.by_group(group_id).pick(:order_item_id) ||
+          Catalog::VenueCapacityReservation.by_group(group_id).pick(:order_item_id)
+        return false unless order_item_id
+
+        order_item = Orders::OrderItem.includes(:order).find_by(id: order_item_id)
+        return false unless order_item
+
+        order = order_item.order
+        Orders::CheckoutLock.acquire!(buyer_user_id: order.buyer_user_id, event_id: order.event_id)
+        order.lock!
+        return true unless order.status.in?(%w[draft pending_payment])
+
+        order.payments
+          .where(superseded_at: nil, status: Orders::Payment::RELEASE_BLOCKING_STATUSES)
+          .order(:id)
+          .lock
+          .any? { |payment| payment.accepted_at.present? || payment.settlement_grace_expires_at >= now }
       end
 
       def inventory_quantities(reservations)

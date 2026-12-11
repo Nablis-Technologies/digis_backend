@@ -1,0 +1,18 @@
+en:
+  catalog:
+    inventory:
+      errors:
+        seat_selection_required: "Choose one seat for every admission on each assigned-seat event date."
+        seat_selection_not_allowed: "Seat assignments are not accepted for general-admission dates."
+        seat_selection_invalid: "Seat assignments must uniquely cover every admission slot on assigned-seat dates."
+        seat_reservation_invalid: "Seat reservation request does not match the pending order item."
+        seat_reservation_conflict: "This order item already has a different seat reservation request."
+        seat_reservation_transition_invalid: "Seat reservations cannot make the requested lifecycle transition."
+        seat_reservation_expired: "The selected seat hold expired before checkout could be accepted."
+        seat_reservation_not_expired: "Seat reservation has not expired yet."
+        seat_reservation_status_invalid: "Seat reservation status is invalid."
+        seat_reservation_group_mismatch: "Selected seat reservations do not belong to this order item."
+        seat_reservation_extension_invalid: "Held seat reservations cannot be extended to that settlement deadline."
+        seat_map_unavailable: "Assigned-seat map is not available for this event date."
+        seat_product_access_unavailable: "Ticket product is not configured for assigned seating on this date."
+        seat_unavailable: "One or more selected seats are no longer available."

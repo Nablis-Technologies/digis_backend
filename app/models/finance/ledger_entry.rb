@@ -12,7 +12,7 @@ module Finance
     TYPES = %w[sale platform_fee processing_fee refund chargeback adjustment payout].freeze
     NEGATIVE_TYPES = %w[platform_fee processing_fee refund chargeback payout].freeze
     SNAPSHOT_ATTRIBUTES = %w[
-      organization_id event_id order_id payment_id refund_id reverses_entry_id type amount_minor currency
+      organization_id event_id order_id payment_id manual_tender_id refund_id reverses_entry_id type amount_minor currency
       available_at idempotency_key description
     ].freeze
 
@@ -21,6 +21,7 @@ module Finance
     belongs_to :event, class_name: "Events::Event", optional: true
     belongs_to :order, class_name: "Orders::Order", optional: true
     belongs_to :payment, class_name: "Orders::Payment", optional: true
+    belongs_to :manual_tender, class_name: "Orders::ManualTender", optional: true
     belongs_to :refund, class_name: "Orders::Refund", optional: true
     belongs_to :reverses_entry,
                class_name: "Finance::LedgerEntry",
@@ -55,12 +56,12 @@ module Finance
     scope :available, ->(at = Time.current) { where("available_at <= ?", at) }
 
     def self.ransackable_attributes(_auth_object = nil)
-      %w[id organization_id event_id order_id payment_id refund_id reverses_entry_id type amount_minor currency
+      %w[id organization_id event_id order_id payment_id manual_tender_id refund_id reverses_entry_id type amount_minor currency
          available_at idempotency_key description created_at]
     end
 
     def self.ransackable_associations(_auth_object = nil)
-      %w[organization event order payment refund reverses_entry reversal]
+      %w[organization event order payment manual_tender refund reverses_entry reversal]
     end
 
     private
@@ -90,6 +91,7 @@ module Finance
     def reference_scope
       validate_order_scope
       validate_payment_scope
+      validate_manual_tender_scope
       validate_refund_scope
     end
 
@@ -105,10 +107,17 @@ module Finance
       errors.add(:payment, :invalid) unless payment_order_id == order_id
     end
 
+    def validate_manual_tender_scope
+      return if manual_tender_id.blank?
+      tender_order_id = Orders::ManualTender.where(id: manual_tender_id).pick(:order_id)
+      errors.add(:manual_tender, :invalid) unless tender_order_id == order_id
+    end
+
     def validate_refund_scope
       return if refund_id.blank?
-      refund_payment_id = Orders::Refund.where(id: refund_id).pick(:payment_id)
-      errors.add(:refund, :invalid) unless refund_payment_id == payment_id
+      refund = Orders::Refund.find_by(id: refund_id)
+      valid_source = refund && refund.payment_id == payment_id && refund.manual_tender_id == manual_tender_id
+      errors.add(:refund, :invalid) unless valid_source
     end
 
     def currency_scope

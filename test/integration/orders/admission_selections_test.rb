@@ -6,6 +6,7 @@ module Orders
   class AdmissionSelectionsTest < ActionDispatch::IntegrationTest
     include Core::AuthTestHelpers
     include Commercial::GovernanceTestHelpers
+    include Catalog::SeatReservationTestHelpers
 
     setup do
       @event = events_events(:ready_listing)
@@ -149,6 +150,30 @@ module Orders
       refute_equal 0, order.total_minor
       assert_empty Ticketing::Ticket.where(order_item_id: order.order_items.select(:id))
       assert_equal "no-store", response.headers.fetch("Cache-Control")
+    end
+
+    test "public admission selection accepts assigned seats and creates a hold" do
+      setup_seat_checkout(admissions_per_unit: 1, quantity: 1, seat_count: 2, create_order: false)
+      seat = @seat_map.event_seats.order(:seat_key).first
+      payload = selection_payload(@seat_product)
+      payload.dig(:admission_selection, :items).sole[:seat_assignments] = [ {
+        event_date_id: @seat_date.id,
+        package_unit_number: 1,
+        admission_position: 1,
+        seat_id: seat.id
+      } ]
+
+      post selection_path,
+           params: payload,
+           headers: user_headers.merge("Idempotency-Key" => "http-assigned-seat-#{SecureRandom.hex(4)}"),
+           as: :json
+
+      assert_response :created
+      order = Orders::Order.find(response.parsed_body.dig("data", "order", "id"))
+      reservation = Catalog::EventSeatReservation.find_by!(order_item: order.order_items.sole)
+      assert_equal seat.id, reservation.event_seat_id
+      assert_equal @seat_date.id, reservation.event_date_id
+      assert_equal "held", reservation.status
     end
 
     test "gift checkout response exposes safe gift status without recipient details" do

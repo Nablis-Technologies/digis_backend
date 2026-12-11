@@ -5,6 +5,8 @@ en:
         ticket_access_required: "A ticket must grant admission to at least one event date before it can be activated"
         max_per_order_gte_min: "must be greater than or equal to min_per_order"
         sales_end_after_start: "must be after sales_start_at"
+        sales_window_immutable_with_seats: "cannot change while this product is mapped to assigned seats"
+        assigned_seating_sections_required: "requires a valid seat-section mapping on every assigned-seating date before activation"
         ticket_type_required: "must be present for ticket products"
         ticket_type_not_allowed: "must not be present for non-ticket products"
         invalid_status: "is not a valid status"

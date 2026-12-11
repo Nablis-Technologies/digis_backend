@@ -41,6 +41,12 @@ module Ticketing
           heading_key: "ticketing.attendee_exports.fields.admission_position",
           extractor: ->(row) { row.admission_position }
         },
+        "seat_assignments" => {
+          authorization: :event_manager,
+          row_modes: [ "admission" ],
+          heading_key: "ticketing.attendee_exports.fields.seat_assignments",
+          extractor: ->(row) { row.seat_assignments }
+        },
         "registration_user_full_name" => {
           authorization: "attendee_export.contact",
           row_modes: %w[registration admission],

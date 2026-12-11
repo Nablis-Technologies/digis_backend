@@ -15,8 +15,10 @@ module Ticketing
       end
 
       def initialize(ticket_type:, actor:, phone:, submission:, audience_proof:, idempotency_key: nil,
-        guest: false, phone_confirmation: false, email: nil, full_name: nil)
+        guest: false, phone_confirmation: false, email: nil, full_name: nil, event: nil,
+        staff_attested: false)
         @ticket_type = ticket_type
+        @event = event
         @actor = actor
         @phone = phone
         @submission = submission
@@ -26,12 +28,14 @@ module Ticketing
         @phone_confirmation = phone_confirmation == true
         @email = email
         @full_name = full_name
+        @staff_attested = staff_attested == true
       end
 
       def call
         return failure(phone_confirmation_required) if guest? && !phone_confirmation
+        return failure(staff_attestation_forbidden) if staff_attested? && !authorized_staff_attestation?
 
-        identity_result = if guest?
+        identity_result = if guest? || staff_attested?
           Core::PhoneIdentity::ResolveOrCreate.call(phone:, actor: nil, allow_actor_mismatch: true)
         else
           Core::PhoneIdentity::ResolveOrCreate.call(phone:, actor:)
@@ -110,10 +114,18 @@ module Ticketing
       private
 
       attr_reader :ticket_type, :actor, :phone, :submission, :audience_proof, :idempotency_key,
-                  :email, :full_name
+                  :email, :full_name, :event
 
       def guest?
         @guest
+      end
+
+      def staff_attested?
+        @staff_attested
+      end
+
+      def authorized_staff_attestation?
+        actor.present? && event.present? && Events::AuthorizationResolver.can_accept_box_office_sale?(actor, event)
       end
 
       def phone_confirmation
@@ -158,7 +170,7 @@ module Ticketing
           access_code:,
           invitation:,
           created_by: actor || identity.user,
-          source: "self_service",
+          source: staff_attested? ? "walk_up" : "self_service",
           issuance_idempotency_key: idempotency_key_digest,
           idempotency_request_digest:,
           package_quantity: submission.package_quantity,
@@ -338,6 +350,13 @@ module Ticketing
           I18n.t("ticketing.registrations.errors.guest_requires_authentication"),
           code: "guest_requires_authentication",
           status: :conflict
+        )
+      end
+
+      def staff_attestation_forbidden
+        Core::BusinessError.new(
+          I18n.t("ticketing.registrations.errors.staff_attestation_forbidden"),
+          code: "staff_attestation_forbidden", status: :forbidden
         )
       end
 

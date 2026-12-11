@@ -15,7 +15,8 @@ module Orders
     PAYMENT_REVERSAL_REASONS = %w[duplicate_payment late_payment superseded_attempt event_cancelled].freeze
     BILLING_PURCHASE_REFUND_REASONS = %w[featured_placement_cancelled event_cancelled].freeze
 
-    belongs_to :payment, class_name: "Orders::Payment", inverse_of: :refunds
+    belongs_to :payment, class_name: "Orders::Payment", inverse_of: :refunds, optional: true
+    belongs_to :manual_tender, class_name: "Orders::ManualTender", optional: true
     belongs_to :billing_purchase, class_name: "Orders::BillingPurchase", optional: true
     belongs_to :event_cancellation,
                class_name: "Events::EventCancellation",
@@ -32,7 +33,7 @@ module Orders
 
     before_validation :normalize_fields
 
-    validates :payment, :type, :idempotency_key, :amount_minor, :currency, :status, :reason_code,
+      validates :type, :idempotency_key, :amount_minor, :currency, :status, :reason_code,
               presence: true
     validates :type, inclusion: { in: TYPES }
     validates :status, inclusion: { in: STATUSES }
@@ -47,6 +48,8 @@ module Orders
     validates :pending_reason, presence: true, if: -> { status == "pending_funds" }
 
     validate :payment_currency_matches
+    validate :manual_tender_currency_matches
+    validate :sale_source_shape
     validate :provider_fee_pair
     validate :payment_reversal_payment_state
     validate :payment_reversal_shape
@@ -59,13 +62,13 @@ module Orders
     def pending? = status.in?(%w[created pending_funds processing])
 
     def self.ransackable_attributes(_auth_object = nil)
-      %w[id payment_id billing_purchase_id event_cancellation_id type idempotency_key provider_reference amount_minor currency status
+      %w[id payment_id manual_tender_id billing_purchase_id event_cancellation_id type idempotency_key provider_reference amount_minor currency status
          provider_fee_minor provider_fee_currency provider_fee_recorded_at pending_reason next_retry_at reason_code
          created_at updated_at]
     end
 
     def self.ransackable_associations(_auth_object = nil)
-      %w[payment billing_purchase event_cancellation refund_items manual_resolved_by]
+      %w[payment manual_tender billing_purchase event_cancellation refund_items manual_resolved_by]
     end
 
     private
@@ -85,6 +88,20 @@ module Orders
       return if payment.currency == currency
 
       errors.add(:currency, :invalid)
+    end
+
+    def manual_tender_currency_matches
+      return if manual_tender.blank? || currency.blank?
+      return if manual_tender.currency == currency
+
+      errors.add(:currency, :invalid)
+    end
+
+    def sale_source_shape
+      sources = [ payment_id, manual_tender_id ].count(&:present?)
+      errors.add(:base, :invalid) unless sources == 1
+      errors.add(:manual_tender, :invalid) if manual_tender_id.present? && type != "item_refund"
+      errors.add(:payment, :invalid) if type.in?(%w[payment_reversal billing_purchase_refund]) && payment_id.blank?
     end
 
     def provider_fee_pair

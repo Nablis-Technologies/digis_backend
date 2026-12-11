@@ -20,6 +20,14 @@ module Events
       manageable_catalog_events(user, Events::Event.where(id: event.id)).exists?
     end
 
+    def can_accept_box_office_sale?(user, event)
+      return false unless can_manage_catalog?(user, event)
+      return true if user.super_admin?
+      return true if role_for(user, event) == :manager
+
+      user.has_permission?("box_office.sale.accept")
+    end
+
     def manageable_catalog_events(user, scope = Events::Event.all)
       return scope.none if user.nil?
       return scope.all if platform_admin?(user)

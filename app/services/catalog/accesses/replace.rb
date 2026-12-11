@@ -24,9 +24,11 @@ module Catalog
 
       def call
         ActiveRecord::Base.transaction do
+          Catalog::ProductSeatingLock.acquire!(product_ids: [ @product.id ])
           @product.lock!
           validate_draft_only!
           validate_no_reservations!
+          lock_access_dates!
 
           # Preload all referenced dates once so row validation and insertion
           # never trigger a per-row `event_date` lookup (N+1).
@@ -35,6 +37,8 @@ module Catalog
 
           validate_each_draft!(@accesses, dates_map)
 
+          existing_access_ids = @product.product_accesses.pluck(:id)
+          Catalog::SeatSectionProduct.where(product_access_id: existing_access_ids).delete_all
           @product.product_accesses.delete_all
           @accesses.each do |attrs|
             @product.product_accesses.create!(access_attributes(attrs)) do |row|
@@ -69,6 +73,11 @@ module Catalog
         return unless has_inventory || has_venue
 
         raise Core::Error, I18n.t("catalog.product_access.errors.immutable")
+      end
+
+      def lock_access_dates!
+        date_ids = @product.product_accesses.pluck(:event_date_id) + @accesses.map { |access| access[:event_date_id] }
+        Events::EventDateSeatMap.lock_inventory!(date_ids.compact)
       end
 
       def validate_each_draft!(accesses, dates_map)

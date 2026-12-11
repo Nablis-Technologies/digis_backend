@@ -15,6 +15,10 @@ module Ticketing
     has_many :credentials,
              class_name: "Ticketing::Credential",
              dependent: :restrict_with_exception
+    has_many :seat_assignments,
+             class_name: "Ticketing::AdmissionSlotSeatAssignment",
+             inverse_of: :admission_slot,
+             dependent: :restrict_with_exception
 
     validates :position, numericality: { only_integer: true, greater_than: 0 }
     validates :assignment_status, presence: true, inclusion: { in: STATUSES }
@@ -25,7 +29,7 @@ module Ticketing
     end
 
     def self.ransackable_associations(_auth_object = nil)
-      %w[ticket assigned_user credentials]
+      %w[ticket assigned_user credentials seat_assignments]
     end
 
     private

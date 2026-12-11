@@ -1,0 +1,5 @@
+en:
+  events:
+    recurrence_rule:
+      errors:
+        seat_history_prevents_date_deletion: "Recurring dates with seat reservations or assignments cannot be deleted"

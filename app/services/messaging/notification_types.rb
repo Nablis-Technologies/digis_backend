@@ -81,12 +81,13 @@ module Messaging
           key: "refund_succeeded",
           category: "transactional", mandatory: false,
           data_keys: %w[refund_id payment_id order_id event_id amount_minor currency],
-          recipients: ->(source:, **) { source.payment&.order&.buyer_user },
+          recipients: ->(source:, **) { refund_order_for(source)&.buyer_user },
           dedupe: ->(source:, payload:, **) { "refund-succeeded:#{payload.fetch("refund_id", source.id)}:v1" },
           projector: ->(source:, payload:, **) {
+            order = refund_order_for(source)
             payload.slice("refund_id", "payment_id", "order_id", "event_id", "amount_minor", "currency").merge(
               "refund_id" => source.id, "payment_id" => source.payment_id,
-              "order_id" => source.payment.order_id, "event_id" => source.payment.order.event_id,
+              "order_id" => order&.id, "event_id" => order&.event_id,
               "amount_minor" => source.amount_minor, "currency" => source.currency
             ).compact
           }
@@ -95,12 +96,13 @@ module Messaging
           key: "refund_failed",
           category: "transactional", mandatory: false,
           data_keys: %w[refund_id payment_id order_id event_id amount_minor currency failure_code],
-          recipients: ->(source:, **) { source.payment&.order&.buyer_user },
+          recipients: ->(source:, **) { refund_order_for(source)&.buyer_user },
           dedupe: ->(source:, payload:, **) { "refund-failed:#{payload.fetch("refund_id", source.id)}:v1" },
           projector: ->(source:, payload:, **) {
+            order = refund_order_for(source)
             payload.slice("refund_id", "payment_id", "order_id", "event_id", "amount_minor", "currency", "failure_code").merge(
               "refund_id" => source.id, "payment_id" => source.payment_id,
-              "order_id" => source.payment.order_id, "event_id" => source.payment.order.event_id,
+              "order_id" => order&.id, "event_id" => order&.event_id,
               "amount_minor" => source.amount_minor, "currency" => source.currency
             ).compact
           }
@@ -202,6 +204,10 @@ module Messaging
           }
         )
       }
+    end
+
+    def refund_order_for(source)
+      source.payment&.order || source.manual_tender&.order
     end
 
     def definition(key:, category:, mandatory:, data_keys:, recipients:, dedupe:,

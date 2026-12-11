@@ -1,0 +1,11 @@
+en:
+  orders:
+    manual_tenders:
+      errors:
+        manual_tender_invalid: "The cash tender details are invalid"
+        manual_tender_forbidden: "You are not authorized to accept this cash tender"
+        cash_underpayment: "The amount tendered is less than the sale total"
+        sale_source_invalid: "The sale is not eligible for cash acceptance"
+        sale_source_conflict: "This order already has another accepted payment source"
+        event_cancelled: "Cash cannot be accepted for a cancelled event"
+        invalid_idempotency_key: "The cash tender retry key is invalid"

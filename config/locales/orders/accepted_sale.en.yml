@@ -1,0 +1,9 @@
+en:
+  orders:
+    payments:
+      fulfillment:
+        errors:
+          sale_source_invalid: "The accepted sale source is invalid"
+          sale_not_pending: "This order is no longer awaiting payment"
+          sale_source_conflict: "This order already has another accepted payment source"
+          sale_reservations_expired: "The order reservations have expired"

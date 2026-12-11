@@ -2,9 +2,19 @@ en:
   catalog:
     product_access:
       errors:
+        active_map_required: "requires an active seat map for the event date"
+        ticket_product_required: "requires a non-retired ticket product"
+        assigned_mode_draft_only: "must be configured while the ticket product is a draft"
+        assigned_mode_frozen: "cannot be disabled after seat inventory has been held"
+        mapped_date_immutable: "cannot change while section mappings are configured; remove the mappings first"
+        mapped_identity_immutable: "product and access type cannot change while section mappings are configured"
         replace_forbidden: "access can only be replaced for draft products"
         immutable: "access is immutable once reservations exist"
         duplicate: "Duplicate access for date_id=%{date_id} type=%{type} in request"
         event_date_event_mismatch: "must belong to the same event as the product"
         stream_protection_required: "must be set for stream access"
         non_stream_protection_blank: "must be blank for non-stream access"
+    seat_section_product:
+      errors:
+        ticket_access_required: "requires a non-retired ticket product with assigned venue access"
+        active_mapping_required: "cannot remove the final seat section from an active assigned-seat product"

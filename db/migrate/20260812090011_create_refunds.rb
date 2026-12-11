@@ -3,7 +3,8 @@
 class CreateRefunds < ActiveRecord::Migration[8.1]
   def up
     create_table :orders_refunds, id: :uuid, default: -> { "uuidv7()" } do |t|
-      t.uuid :payment_id, null: false
+      t.uuid :payment_id
+      t.uuid :manual_tender_id
       t.uuid :billing_purchase_id
       t.uuid :event_cancellation_id
       t.string :type, null: false
@@ -28,6 +29,7 @@ class CreateRefunds < ActiveRecord::Migration[8.1]
     end
 
     add_index :orders_refunds, :payment_id
+    add_index :orders_refunds, :manual_tender_id
     add_index :orders_refunds, :billing_purchase_id
     add_index :orders_refunds, :event_cancellation_id
     add_index :orders_refunds, %i[event_cancellation_id status],
@@ -47,8 +49,13 @@ class CreateRefunds < ActiveRecord::Migration[8.1]
       "status IN ('created','pending_funds','processing','manual_review','succeeded','failed')",
       name: "orders_refunds_status_check"
     add_check_constraint :orders_refunds,
-      "(type = 'billing_purchase_refund' AND billing_purchase_id IS NOT NULL AND event_cancellation_id IS NULL) OR " \
-      "(type <> 'billing_purchase_refund' AND billing_purchase_id IS NULL)",
+      "(type = 'billing_purchase_refund' AND billing_purchase_id IS NOT NULL AND event_cancellation_id IS NULL " \
+      "AND payment_id IS NOT NULL AND manual_tender_id IS NULL) OR " \
+      "(type = 'payment_reversal' AND billing_purchase_id IS NULL AND payment_id IS NOT NULL " \
+      "AND manual_tender_id IS NULL) OR " \
+      "(type = 'item_refund' AND billing_purchase_id IS NULL AND " \
+      "((payment_id IS NOT NULL AND manual_tender_id IS NULL) OR " \
+      "(payment_id IS NULL AND manual_tender_id IS NOT NULL)))",
       name: "orders_refunds_billing_purchase_shape_check"
     add_check_constraint :orders_refunds,
       "type <> 'billing_purchase_refund' OR reason_code IN ('featured_placement_cancelled','event_cancelled')",
@@ -93,6 +100,12 @@ class CreateRefunds < ActiveRecord::Migration[8.1]
         payment_amount bigint;
         payment_currency text;
       BEGIN
+        -- Cash-tender item refunds are validated by the dedicated manual-tender
+        -- integrity trigger installed after the source table exists.
+        IF NEW.payment_id IS NULL THEN
+          RETURN NEW;
+        END IF;
+
         SELECT payments.status, payments.accepted_at, payments.billing_purchase_id,
                payments.amount_minor, payments.currency
           INTO payment_status, accepted_at, payment_billing_purchase_id, payment_amount, payment_currency

@@ -11,10 +11,18 @@ module Admin
       def resolve_manual
         authorize @refund, :resolve_manual?, policy_class: Admin::Orders::RefundResolutionPolicy
         attributes = resolution_params
-        result = ::Orders::ResolveManualBillingPurchaseRefund.call(
-          refund: @refund, actor: current_user, reason: attributes[:reason],
-          evidence_reference: attributes[:evidence_reference], idempotency_key:
-        )
+        result = if @refund.manual_tender_id.present?
+          ::Orders::ResolveManualOrderRefund.call(
+            refund: @refund, actor: current_user,
+            amount_minor: attributes[:amount_minor], currency: attributes[:currency],
+            reason: attributes[:reason], evidence_reference: attributes[:evidence_reference], idempotency_key:
+          )
+        else
+          ::Orders::ResolveManualBillingPurchaseRefund.call(
+            refund: @refund, actor: current_user, reason: attributes[:reason],
+            evidence_reference: attributes[:evidence_reference], idempotency_key:
+          )
+        end
         return render_business_error(result.error) if result.failure?
 
         refund = result.value.refund
@@ -32,7 +40,7 @@ module Admin
       end
 
       def resolution_params
-        params.require(:resolution).permit(:reason, :evidence_reference)
+        params.require(:resolution).permit(:amount_minor, :currency, :reason, :evidence_reference)
       end
     end
   end

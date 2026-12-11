@@ -44,8 +44,21 @@ class CreateOrdersRefundAdjustmentAllocations < ActiveRecord::Migration[8.1]
           INTO refund_order_id
         FROM orders_refund_items AS refund_items
         JOIN orders_refunds AS refunds ON refunds.id = refund_items.refund_id
-        JOIN orders_payments AS payments ON payments.id = refunds.payment_id
+        LEFT JOIN orders_payments AS payments ON payments.id = refunds.payment_id
         WHERE refund_items.id = NEW.refund_item_id;
+
+        IF refund_order_id IS NULL THEN
+          -- Manual tenders are introduced later in development. Dynamic SQL
+          -- keeps this original trigger migration valid before that source
+          -- table exists, while preserving the same order-scope check for cash.
+          EXECUTE 'SELECT tenders.order_id
+                   FROM orders_refund_items AS refund_items
+                   JOIN orders_refunds AS refunds ON refunds.id = refund_items.refund_id
+                   JOIN orders_manual_tenders AS tenders ON tenders.id = refunds.manual_tender_id
+                   WHERE refund_items.id = $1'
+            INTO refund_order_id
+            USING NEW.refund_item_id;
+        END IF;
 
         SELECT order_id, order_item_id, amount_minor
           INTO adjustment_order_id, adjustment_item_id, adjustment_amount

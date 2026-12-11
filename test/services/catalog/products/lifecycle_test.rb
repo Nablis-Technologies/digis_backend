@@ -95,6 +95,124 @@ module Catalog
         ).count
       end
 
+      test "assigned_seating_ticket_requires_a_mapped_section_before_activation" do
+        date = @event.event_dates.create!(starts_at: 2.days.from_now, ends_at: 2.days.from_now + 2.hours,
+                                          status: "scheduled", venue: events_venues(:main_hall))
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: events_venues(:main_hall), version: 1, status: "published", published_at: Time.current,
+          geometry: { "shapes" => [], "sections" => [], "seats" => [] }
+        )
+        map = Events::EventDateSeatMap.create!(event_date: date, venue_seat_map_revision: revision)
+        map.event_seats.create!(seat_key: "a1", section_key: "main", row_label: "A", seat_label: "1", x: 1, y: 1)
+        product = CreateDraft.call(
+          event: @event, actor: @actor,
+          product_attributes: { name: "Reserved pass", type: "ticket", sales_end_at: 1.hour.from_now },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 1 },
+          price_attributes: { type: "base", currency: "ETB", amount_minor: 500, active_from: 1.hour.ago },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        access = product.product_accesses.create!(event_date: date, type: "venue", seating_mode: "assigned_seating")
+
+        missing_mapping = Activate.call(product:, actor: @actor)
+        assert missing_mapping.failure?
+        assert_equal "draft", product.reload.status
+
+        mapping = Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+        destination = CreateDraft.call(
+          event: @event, actor: @actor,
+          product_attributes: { name: "Later tier", type: "ticket", sales_start_at: 2.hours.from_now,
+                                sales_end_at: 3.hours.from_now },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 1 },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        destination_access = destination.product_accesses.create!(event_date: date, type: "venue",
+          seating_mode: "assigned_seating")
+
+        activated = Activate.call(product: product.reload, actor: @actor)
+        assert activated.success?, activated.error&.message
+        assert_equal "active", product.reload.status
+
+        assert_not mapping.update(product_access: destination_access)
+        assert mapping.errors[:base].present? || mapping.errors[:product_access].present?
+        assert_equal access.id, mapping.reload.product_access_id
+
+        assert_not mapping.destroy
+        assert mapping.errors[:base].present? || mapping.errors[:product_access].present?
+        assert_predicate mapping, :persisted?
+
+        access.update!(seating_mode: "general_admission")
+        assert_not Catalog::SeatSectionProduct.exists?(mapping.id)
+      end
+
+      test "stale_draft_product_cannot_enable_assigned_access_after_activation" do
+        date = @event.event_dates.create!(starts_at: 2.days.from_now, ends_at: 2.days.from_now + 2.hours,
+                                          status: "scheduled", venue: events_venues(:main_hall))
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: events_venues(:main_hall), version: 1, status: "published", published_at: Time.current,
+          geometry: { "shapes" => [], "sections" => [], "seats" => [] }
+        )
+        Events::EventDateSeatMap.create!(event_date: date, venue_seat_map_revision: revision)
+        product = CreateDraft.call(
+          event: @event, actor: @actor,
+          product_attributes: { name: "GA before activation", type: "ticket" },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 1 },
+          price_attributes: { type: "base", currency: "ETB", amount_minor: 500, active_from: 1.hour.ago },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        access = product.product_accesses.create!(event_date: date, type: "venue")
+        stale_access = Catalog::ProductAccess.find(access.id)
+        stale_draft = stale_access.event_product
+        assert_equal "draft", stale_draft.status
+
+        activated = Activate.call(product: Catalog::EventProduct.find(product.id), actor: @actor)
+        assert activated.success?, activated.error&.message
+        assert_equal "active", Catalog::EventProduct.find(product.id).status
+
+        attempted = Catalog::ProductAccess.new(event_product: stale_draft, event_date: date, type: "venue",
+          seating_mode: "assigned_seating")
+
+        assert_not attempted.valid?
+        assert attempted.errors[:seating_mode].present?
+      end
+
+      test "stale_active_product_cannot_add_mappings_after_retirement" do
+        date = @event.event_dates.create!(starts_at: 2.days.from_now, ends_at: 2.days.from_now + 2.hours,
+                                          status: "scheduled", venue: events_venues(:main_hall))
+        revision = Events::VenueSeatMapRevision.create!(
+          venue: events_venues(:main_hall), version: 1, status: "published", published_at: Time.current,
+          geometry: { "shapes" => [], "sections" => [], "seats" => [] }
+        )
+        map = Events::EventDateSeatMap.create!(event_date: date, venue_seat_map_revision: revision)
+        map.event_seats.create!(seat_key: "a1", section_key: "main", row_label: "A", seat_label: "1", x: 1, y: 1)
+        product = CreateDraft.call(
+          event: @event, actor: @actor,
+          product_attributes: { name: "Retired assigned pass", type: "ticket" },
+          ticket_type_attributes: { audience: "public", approval_mode: "automatic", date_selection: "fixed",
+                                    admissions_per_unit: 1 },
+          price_attributes: { type: "base", currency: "ETB", amount_minor: 500, active_from: 1.hour.ago },
+          inventory_configuration: { mode: "unlimited" }
+        ).value
+        access = product.product_accesses.create!(event_date: date, type: "venue", seating_mode: "assigned_seating")
+        mapping = Catalog::SeatSectionProduct.create!(product_access: access, section_key: "main")
+        activated = Activate.call(product:, actor: @actor)
+        assert activated.success?, activated.error&.message
+        stale_access = Catalog::ProductAccess.includes(:event_product).find(access.id)
+        assert_equal "active", stale_access.event_product.status
+        Events::EventDateSeatMap.transaction { map.freeze_inventory!(at: Time.current) }
+
+        retired = Deactivate.call(product: Catalog::EventProduct.find(product.id), actor: @actor)
+        assert retired.success?, retired.error&.message
+        assert_equal "general_admission", access.reload.seating_mode
+        assert_not Catalog::SeatSectionProduct.exists?(mapping.id)
+
+        attempted = Catalog::SeatSectionProduct.new(product_access: stale_access, section_key: "main")
+        assert_not attempted.valid?
+        assert attempted.errors[:product_access].present?
+      end
+
       test "only active products can be retired and retirement is idempotent" do
         draft = create_draft(event: @event, name: "Draft Pass").value
 

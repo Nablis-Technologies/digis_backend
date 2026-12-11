@@ -21,6 +21,7 @@ module Events
 
           unless cancellation.status == "completed"
             snapshot_payments!(cancellation, event)
+            snapshot_manual_tenders!(cancellation, event)
             cancel_future_dates!(cancellation, event)
             stop_event_workflows!(event)
             revoke_gift_purchases!(event)
@@ -69,6 +70,31 @@ module Events
           unique_by: :idx_event_cancellation_payments_unique
         ) unless rows.empty?
         cancellation.update!(total_payments_count: payment_ids.length)
+      end
+
+      def snapshot_manual_tenders!(cancellation, event)
+        return if cancellation.refunds_started_at.present?
+
+        tender_ids = Orders::ManualTender.joins(:order)
+          .where(orders_orders: { event_id: event.id }, status: "accepted")
+          .order(:id).pluck(:id)
+        now = Time.current
+        rows = tender_ids.map do |manual_tender_id|
+          {
+            id: SecureRandom.uuid,
+            event_cancellation_id: cancellation.id,
+            manual_tender_id:,
+            status: "pending",
+            attempts: 0,
+            lock_version: 0,
+            created_at: now,
+            updated_at: now
+          }
+        end
+        Events::EventCancellationManualTender.insert_all(
+          rows,
+          unique_by: :idx_event_cancellation_manual_tenders_unique
+        ) unless rows.empty?
       end
 
       def cancel_future_dates!(cancellation, event)
@@ -163,22 +189,8 @@ module Events
       end
 
       def update_progress!(cancellation)
-        resolved = cancellation.payment_snapshots.where(status: "resolved").count
-        failed = cancellation.payment_snapshots.where(status: "failed").count
-        status = if resolved == cancellation.total_payments_count
-          "completed"
-        elsif failed.positive?
-          "partially_failed"
-        else
-          "processing"
-        end
-        cancellation.update!(
-          status:,
-          resolved_payments_count: resolved,
-          failed_payments_count: failed,
-          completed_at: status == "completed" ? (cancellation.completed_at || Time.current) : nil,
-          refunds_started_at: cancellation.refunds_started_at || Time.current
-        )
+        result = Events::Cancellation::RefreshProgress.call(cancellation:)
+        raise result.error if result.failure?
       end
 
       def cancellation_error(key, status = :unprocessable_entity, errors: nil)

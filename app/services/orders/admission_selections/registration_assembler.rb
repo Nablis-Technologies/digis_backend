@@ -94,6 +94,7 @@ module Orders
       def submit_registration(item, product)
         result = Ticketing::Registrations::Submit.call(
           ticket_type: product.ticket_type,
+          event: context.event,
           actor: context.actor,
           phone: context.phone.presence || context.buyer.phone,
           submission: submission(item),
@@ -102,7 +103,8 @@ module Orders
           guest: context.guest,
           phone_confirmation: context.guest && (context.phone_confirmation || context.guest_otp_verified),
           email: context.email,
-          full_name: context.full_name
+          full_name: context.full_name,
+          staff_attested: context.staff_attested
         )
         abort_with(result.error) if result.failure?
 

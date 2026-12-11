@@ -5,6 +5,7 @@ require "test_helper"
 module Ticketing
   class RegistrationWorkflowsTest < ActionDispatch::IntegrationTest
     include Core::AuthTestHelpers
+    include Catalog::SeatReservationTestHelpers
 
     setup do
       @event = events_events(:ready_listing)
@@ -68,6 +69,30 @@ module Ticketing
       assert_equal "confirmed", registration.status
       assert_equal "organizer_complimentary", registration.source
       assert_equal 1, Catalog::ProductInventory.where(event_product: ticket_type.event_product).sum(:sold_count)
+    end
+
+    test "complimentary issuance refuses an assigned-seat date until seat selection is supported" do
+      setup_seat_checkout(
+        admissions_per_unit: 1, quantity: 1, seat_count: 1, create_order: false, buyer: @attendee
+      )
+      registrations_before = Registration.count
+
+      post "/events/#{@seat_event.id}/complimentary_tickets",
+           params: {
+             ticket_type_id: @seat_product.ticket_type.id,
+             phone: @attendee.phone,
+             package_quantity: 1,
+             selected_event_date_id: @seat_date.id,
+             reason: "staff_guest",
+             answers: []
+           },
+           headers: admin_headers.merge("Idempotency-Key" => "api-complimentary-assigned-seat"),
+           as: :json
+
+      assert_response :unprocessable_entity
+      assert_equal "complimentary_assigned_seating_unsupported", response.parsed_body.fetch("code")
+      assert_equal registrations_before, Registration.count
+      assert_empty Catalog::EventSeatReservation.all
     end
 
     private

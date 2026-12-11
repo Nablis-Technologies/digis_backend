@@ -1,0 +1,17 @@
+en:
+  catalog:
+    event_date_seating:
+      errors:
+        event_date_not_found: "Event date was not found."
+        unauthorized: "You are not authorized to configure seating for this event."
+        invalid_idempotency_key: "A valid Idempotency-Key header is required."
+        idempotency_conflict: "This Idempotency-Key was already used for a different seating request."
+        product_modes: "Provide one seating mode for each eligible ticket product access."
+        product_mode: "Each product mode must contain a valid access ID, seating mode, and section list."
+        duplicate_product_access: "A product access can appear only once in the seating configuration."
+        product_mode_set_incomplete: "Include every non-retired ticket product access for this event date exactly once."
+        invalid_revision: "Choose a published venue map revision for this event date's venue."
+        map_required: "Choose a published venue map before enabling assigned seating."
+        assigned_mode_draft_only: "Change an active general-admission product to assigned seating before activating it."
+        seat_inventory_frozen: "Seating configuration cannot change after seats have been reserved."
+        invalid: "The event-date seating configuration is invalid."

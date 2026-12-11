@@ -6,6 +6,7 @@ class CreateCatalogProductAccesses < ActiveRecord::Migration[8.1]
       t.uuid :event_product_id, null: false
       t.uuid :event_date_id, null: false
       t.string :type, null: false
+      t.string :seating_mode
       t.string :required_access_protection
       t.integer :usage_limit
       t.integer :opens_offset_seconds
@@ -22,6 +23,10 @@ class CreateCatalogProductAccesses < ActiveRecord::Migration[8.1]
     add_check_constraint :catalog_product_accesses,
       "type IN ('venue','stream','parking')",
       name: "catalog_product_accesses_type_check"
+    add_check_constraint :catalog_product_accesses,
+      "(type = 'venue' AND seating_mode IS NOT NULL AND seating_mode IN ('general_admission','assigned_seating')) OR " \
+      "(type <> 'venue' AND seating_mode IS NULL)",
+      name: "catalog_product_accesses_seating_mode_check"
     add_check_constraint :catalog_product_accesses,
       "required_access_protection IS NULL AND type <> 'stream' OR " \
       "required_access_protection IS NOT NULL AND type = 'stream'",

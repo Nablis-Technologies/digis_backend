@@ -61,6 +61,7 @@ module Events
           status: "pending",
           idempotency_key: idempotency_key,
           total_payments_count: eligible_payment_count,
+          total_manual_tenders_count: eligible_manual_tender_count,
           initiated_at: Time.current
         )
       end
@@ -69,6 +70,12 @@ module Events
         Orders::Payment.joins(:order)
           .where(orders_orders: { event_id: event.id }, status: "succeeded")
           .where.not(accepted_at: nil)
+          .count
+      end
+
+      def eligible_manual_tender_count
+        Orders::ManualTender.joins(:order)
+          .where(orders_orders: { event_id: event.id }, status: "accepted")
           .count
       end
 
